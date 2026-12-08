@@ -7,6 +7,7 @@ export default defineConfig({
   // (reading asks for consent in the EU, EEA, UK and Switzerland, so visitors there see a banner)
   collect: { visit: true, reading: true },
   edits: { enabled: true, selector: "main" },
+  snapshot: { enabled: true }, // no canvas here, so the screenshot box attaches a copy of the page
   reading: { root: "main", sections: "h2" },
   privacy: { siteName: "fieldreport", contact: "" },
   ui: { kinds: ["bug", "feature", "feedback"], icon: "bubble", title: "Send feedback" },

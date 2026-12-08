@@ -103,12 +103,12 @@ export async function retention(b, cfg, nowMs = Date.now()) {
   // screenshots first, in batches: the object goes before the row that points to it, so nothing is left behind in R2
   let shots = 0;
   for (let i = 0; i < 100; i++) {
-    const rows = (await b.db.prepare("SELECT id, shot_key FROM fr_reports WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL) AND (created_at < ?2 OR updated_at < ?3) LIMIT 500").bind(app, shotCut, repCut).all()).results || [];
+    const rows = (await b.db.prepare("SELECT id, shot_key, snap_key FROM fr_reports WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL OR snap_key IS NOT NULL) AND (created_at < ?2 OR updated_at < ?3) LIMIT 500").bind(app, shotCut, repCut).all()).results || [];
     if (!rows.length) break;
-    await deleteShots(b, rows.map((x) => x.shot_key).filter(Boolean));
+    await deleteShots(b, rows.flatMap((x) => [x.shot_key, x.snap_key]).filter(Boolean));
     for (let j = 0; j < rows.length; j += 50) {
       const ids = rows.slice(j, j + 50).map((x) => x.id);
-      const res = await b.db.prepare(`UPDATE fr_reports SET shot = NULL, shot_key = NULL WHERE id IN (${ids.map((_, k) => `?${k + 1}`).join(",")})`).bind(...ids).run();
+      const res = await b.db.prepare(`UPDATE fr_reports SET shot = NULL, shot_key = NULL, snap_key = NULL WHERE id IN (${ids.map((_, k) => `?${k + 1}`).join(",")})`).bind(...ids).run();
       shots += res?.meta?.changes ?? 0;
     }
   }

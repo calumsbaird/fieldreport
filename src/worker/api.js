@@ -1,7 +1,7 @@
 // The /fr/* routes: reports, telemetry, threads, the visitor's own data, agent reports and the admin API.
 import { allowed, CLIENT_KINDS } from "../config.js";
 import { json, err, str, num, idOk, keyOk, nowIso, sameOrigin, readJson, sha256Hex, safeEqual, bearer, cookie, later, deviceClass, isTest, country, shortHash } from "./http.js";
-import { putShot, getShot, thread, addEvent, STAGES, deleteShots } from "./store.js";
+import { putShot, putSnapshot, getShot, thread, addEvent, STAGES, deleteShots } from "./store.js";
 import { notify } from "./notify.js";
 import { healthOnTel } from "./health.js";
 
@@ -118,7 +118,7 @@ export async function crashFingerprint(build, text, stack) {
   return shortHash(`crash|${build}|${msg}|${frame.replace(/\?[^:)]*/, "")}`);
 }
 
-async function storeReport(b, cfg, { id, app, kind, source, build, path, sessionId, deviceId, cc, device, text, fingerprint, test, owner, threadHash, shotUrl, doc }) {
+async function storeReport(b, cfg, { snapshot = null, id, app, kind, source, build, path, sessionId, deviceId, cc, device, text, fingerprint, test, owner, threadHash, shotUrl, doc }) {
   const at = nowIso();
   if (fingerprint) {
     const dup = await b.db.prepare("SELECT id FROM fr_reports WHERE app = ?1 AND fingerprint = ?2 AND created_at >= ?3 ORDER BY created_at DESC LIMIT 1")
@@ -129,18 +129,19 @@ async function storeReport(b, cfg, { id, app, kind, source, build, path, session
     }
   }
   const s = await putShot(b, app, id, shotUrl);
+  const snapKey = snapshot ? await putSnapshot(b, app, id, snapshot) : null;
   await b.db.prepare(
-    "INSERT INTO fr_reports (id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, thread_hash, shot, shot_key, doc, created_at, updated_at) " +
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19)",
+    "INSERT INTO fr_reports (id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, thread_hash, shot, shot_key, doc, created_at, updated_at, snap_key) " +
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?19, ?20)",
   ).bind(id, app, kind, source, str(build, 64), str(path, 300), sessionId || null, deviceId || "", cc || "", device || "", str(text, cfg.limits.text), fingerprint || "",
-    test ? 1 : 0, owner ? 1 : 0, threadHash || "", s.shot, s.shot_key, JSON.stringify(doc), at).run();
+    test ? 1 : 0, owner ? 1 : 0, threadHash || "", s.shot, s.shot_key, JSON.stringify(doc), at, snapKey).run();
   return { id, dup: false, at };
 }
 
 /** POST {base}/report: a report from the page (bug, feature, feedback, survey, crash). */
 async function postReport(request, env, b, cfg, hooks, ctx) {
   const v = await visitorOf(cfg, request, env, hooks);
-  const r = await readJson(request, cfg.limits.report);
+  const r = await readJson(request, cfg.limits.report + (cfg.snapshot.enabled ? cfg.snapshot.maxBytes : 0));
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
   const kind = CLIENT_KINDS.has(d.kind) ? d.kind : "bug";
@@ -150,6 +151,13 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
     if (typeof d.screenshot !== "string" || !SHOT_RE.test(d.screenshot)) return err(400, "screenshot must be an image data URL");
     if (d.screenshot.length > cfg.limits.screenshot) return err(413, "screenshot too large");
     shotUrl = d.screenshot;
+  }
+  // a copy of the page (config.snapshot): same consent as a screenshot, people's reports only, R2 only
+  let snapshot = null;
+  if (d.snapshot != null && cfg.snapshot.enabled && PEOPLE.has(kind) && v.allow.screenshot && b.bucket) {
+    if (typeof d.snapshot !== "string" || !/^<!doctype html>/i.test(d.snapshot)) return err(400, "snapshot must be an HTML document");
+    if (d.snapshot.length > cfg.snapshot.maxBytes) return err(413, "snapshot too large");
+    snapshot = d.snapshot;
   }
   const text = str(d.text, cfg.limits.text).trim();
   if (PEOPLE.has(kind) && !text && d.rating == null) return err(400, "text missing");
@@ -171,7 +179,9 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
     try { const a = await hooks.visit(request, env, { app: cfg.app, kind, path: str(d.path, 300) }); if (a != null) doc.analytics = JSON.stringify(a).length <= 8192 ? a : { truncated: true }; } catch { /* a hook never fails a report */ }
   }
   const test = isTest(v.ua, d.context?.env?.webdriver);
+  if (snapshot) doc.snapshot = { viewport: numArr(d.context?.view?.viewport, 2), scroll: numArr(d.context?.view?.scroll, 2), bytes: snapshot.length };
   const res = await storeReport(b, cfg, {
+    snapshot,
     id, app: cfg.app, kind, source: "web", build, path: str(d.path, 300), sessionId: idOk(d.sessionId) ? d.sessionId : null,
     deviceId: v.allow.device && idOk(d.deviceId) ? d.deviceId : "", cc: v.country, device: v.device, text, fingerprint, test, owner: v.owner, threadHash, shotUrl, doc,
   });
@@ -268,8 +278,8 @@ async function myData(request, b, cfg) {
 }
 
 export async function eraseDevice(b, dev) {
-  const shots = await b.db.prepare("SELECT shot_key FROM fr_reports WHERE device_id = ?1 AND shot_key IS NOT NULL").bind(dev).all();
-  await deleteShots(b, (shots.results || []).map((x) => x.shot_key));
+  const shots = await b.db.prepare("SELECT shot_key, snap_key FROM fr_reports WHERE device_id = ?1 AND (shot_key IS NOT NULL OR snap_key IS NOT NULL)").bind(dev).all();
+  await deleteShots(b, (shots.results || []).flatMap((x) => [x.shot_key, x.snap_key]).filter(Boolean));
   const ids = await b.db.prepare("SELECT id FROM fr_reports WHERE device_id = ?1").bind(dev).all();
   for (const { id } of ids.results || []) await b.db.prepare("DELETE FROM fr_events WHERE report_id = ?1").bind(id).run();
   const rr = await b.db.prepare("DELETE FROM fr_reports WHERE device_id = ?1").bind(dev).run();
@@ -312,18 +322,18 @@ export async function listReports(b, cfg, q = {}) {
   const app = q.app === "all" ? "" : q.app || (q.apps ? "" : cfg.app);
   const apps = Array.isArray(q.apps) && q.apps.length ? q.apps : null;
   const { results } = await b.db.prepare(
-    "SELECT r.id, r.app, r.kind, r.source, r.build, r.path, r.country, r.device, r.text, r.count, r.test, r.owner, r.created_at, r.updated_at, (r.shot IS NOT NULL OR r.shot_key IS NOT NULL) AS has_shot, " +
+    "SELECT r.id, r.app, r.kind, r.source, r.build, r.path, r.country, r.device, r.text, r.count, r.test, r.owner, r.created_at, r.updated_at, (r.shot IS NOT NULL OR r.shot_key IS NOT NULL) AS has_shot, (r.snap_key IS NOT NULL) AS has_snapshot, " +
     "(SELECT e.stage FROM fr_events e WHERE e.report_id = r.id AND e.stage != '' AND e.by != 'reporter' ORDER BY e.id DESC LIMIT 1) AS stage, " +
     "(SELECT e.by FROM fr_events e WHERE e.report_id = r.id ORDER BY e.id DESC LIMIT 1) AS last_by " +
     "FROM fr_reports r WHERE (?1 = '' OR r.app = ?1) AND (?2 = '' OR r.kind = ?2) AND (?3 = '' OR r.source LIKE ?3) AND r.created_at >= ?4 AND (?5 = 1 OR r.test = 0)" +
     (apps ? ` AND r.app IN (${apps.map((_, i) => `?${i + 7}`).join(",")})` : "") + " ORDER BY r.created_at DESC LIMIT ?6",
   ).bind(app, q.kind || "", q.source ? `${q.source}%` : "", q.since || "0", q.tests ? 1 : 0, limit, ...(apps || [])).all();
-  return (results || []).map((r) => ({ ...r, has_shot: !!r.has_shot, stage: STAGES.includes(r.stage) ? r.stage : "received", test: !!r.test, owner: !!r.owner }));
+  return (results || []).map((r) => ({ ...r, has_shot: !!r.has_shot, has_snapshot: !!r.has_snapshot, stage: STAGES.includes(r.stage) ? r.stage : "received", test: !!r.test, owner: !!r.owner }));
 }
 export async function getReport(b, id) {
-  const r = await b.db.prepare("SELECT id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, doc, created_at, updated_at, (shot IS NOT NULL OR shot_key IS NOT NULL) AS has_shot FROM fr_reports WHERE id = ?1").bind(id).first();
+  const r = await b.db.prepare("SELECT id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, doc, created_at, updated_at, (shot IS NOT NULL OR shot_key IS NOT NULL) AS has_shot, (snap_key IS NOT NULL) AS has_snapshot FROM fr_reports WHERE id = ?1").bind(id).first();
   if (!r) return null;
-  return { ...r, doc: parse(r.doc), has_shot: !!r.has_shot, ...(await thread(b.db, id)) };
+  return { ...r, doc: parse(r.doc), has_shot: !!r.has_shot, has_snapshot: !!r.has_snapshot, ...(await thread(b.db, id)) };
 }
 
 async function admin(request, env, b, cfg, sub, url) {

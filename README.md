@@ -39,7 +39,7 @@ Then `wrangler d1 migrations apply fieldreport --remote` and `npx fieldreport ch
 | 0 | `withFieldreport` only | Request counts per minute, path, status and country (no IPs, no cookies); `/privacy`; ops stats |
 | 1 | the script tag | Feedback button (bug, idea, feedback), optional screenshot, crash capture (errors, rejections, stalls, lost WebGL), visit telemetry, Web Vitals, "Your reports" threads, consent banner |
 | 2 | `init({ getState, plugins })`, `fr.span()` | App state on reports, plugin context, time per subsystem |
-| Opt-in | `edits.enabled`, `collect.visit`, `collect.reading` | Suggested edits (select text, change it, send), the visit behind each report, reading depth per section |
+| Opt-in | `edits.enabled`, `collect.visit`, `collect.reading`, `snapshot.enabled` | Suggested edits (select text, change it, send), the visit behind each report, reading depth per section, a copy of the page on reports from text pages (R2) |
 | Server | the cron | Health rules (per visit and field-wide), rollout watch with auto-rollback, retention deletes, triage webhook |
 | CLI | `npx fieldreport rollout deploy` | Gradual deploy: upload, smoke at 0%, staged traffic with error-rate gate, automatic revert ([docs/rollout.md](docs/rollout.md)) |
 

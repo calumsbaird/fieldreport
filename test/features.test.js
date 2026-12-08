@@ -131,3 +131,31 @@ test("ops at the root: every path but the API and the policy is ops (behind Acce
   assert.equal((await call("/stats")).status, 403);
   assert.equal((await call("/fr/health")).status, 200);
 });
+
+test("page snapshots: stored in R2 only when on, allowed and a bucket is bound; ops serves them sandboxed; retention deletes them", async () => {
+  const { r2 } = await import("./d1.js");
+  const html = "<!doctype html>\n<html><head></head><body><p>hello</p></body></html>";
+  const body = { kind: "bug", text: "see page", snapshot: html, context: { view: { path: "/", viewport: [390, 800], scroll: [0, 120] } } };
+  const off = setup({}, {}, { FR_BUCKET: r2() });
+  const a = await off.call("/fr/report", { method: "POST", body });
+  assert.equal((await off.db.prepare("SELECT snap_key FROM fr_reports WHERE id = ?1").bind(a.body.id).first()).snap_key, null, "off by default");
+  const nob = setup({ snapshot: { enabled: true } });
+  const b = await nob.call("/fr/report", { method: "POST", body });
+  assert.equal((await nob.db.prepare("SELECT snap_key FROM fr_reports WHERE id = ?1").bind(b.body.id).first()).snap_key, null, "no bucket, no snapshot");
+  const bucket = r2();
+  const on = setup({ snapshot: { enabled: true } }, {}, { FR_BUCKET: bucket });
+  assert.equal((await on.call("/fr/report", { method: "POST", body: { ...body, snapshot: "<html>no doctype" } })).status, 400);
+  const c = await on.call("/fr/report", { method: "POST", body });
+  const row = await on.db.prepare("SELECT snap_key, doc FROM fr_reports WHERE id = ?1").bind(c.body.id).first();
+  assert.equal(row.snap_key, `fr/site/${c.body.id}.html`); assert.equal(bucket.map.get(row.snap_key).body, html);
+  assert.deepEqual(JSON.parse(row.doc).snapshot, { viewport: [390, 800], scroll: [0, 120], bytes: html.length });
+  const crash = await on.call("/fr/report", { method: "POST", body: { ...body, kind: "crash" } });
+  assert.equal((await on.db.prepare("SELECT snap_key FROM fr_reports WHERE id = ?1").bind(crash.body.id).first()).snap_key, null, "people's reports only");
+  const res = await opsRoute(req(`/fr/ops/r/${c.body.id}/snapshot`), on.env, { db: on.db, bucket }, on.fr.config, `/r/${c.body.id}/snapshot`, new URL(`${ORIGIN}/fr/ops/r/${c.body.id}/snapshot`), {});
+  assert.equal(res.status, 200); assert.match(res.headers.get("content-security-policy"), /sandbox; script-src 'none'/);
+  const pageRes = await opsRoute(req(`/fr/ops/r/${c.body.id}`), on.env, { db: on.db, bucket }, on.fr.config, `/r/${c.body.id}`, new URL(`${ORIGIN}/fr/ops/r/${c.body.id}`), {});
+  assert.match(await pageRes.text(), /<iframe src="\/fr\/ops\/r\/[\w-]+\/snapshot#fr-view" sandbox/);
+  await on.db.prepare("UPDATE fr_reports SET created_at = '2000-01-01', updated_at = '2000-01-01'").run();
+  await retention({ db: on.db, bucket }, on.fr.config);
+  assert.equal(bucket.map.size, 0);
+});

@@ -21,6 +21,31 @@ const store = { get: (k) => safe(() => JSON.parse(localStorage.getItem(k) || "nu
 const tab = { get: (k) => safe(() => JSON.parse(sessionStorage.getItem(k) || "null"), null), set: (k, v) => safe(() => sessionStorage.setItem(k, JSON.stringify(v)), null) };
 const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
 
+/**
+ * A copy of the page as the reader sees it, for a report (config.snapshot): the live DOM serialised with scripts, event
+ * handlers, form entries, iframes, fieldreport's own UI and [data-fr-private] elements removed. A <base> keeps the site's
+ * styles and images loading, and #fr-view marks where the reader had scrolled to. Returns "" when over maxBytes.
+ */
+export function pageSnapshot(doc = document, { maxBytes = 2 * 1024 * 1024, scrollY: sy = 0, href = doc.location?.href || "" } = {}) {
+  const root = doc.documentElement.cloneNode(true);
+  // canvases don't clone their pixels: swap each for its image where the browser allows it
+  const live = [...doc.querySelectorAll("canvas")], copies = [...root.querySelectorAll("canvas")];
+  copies.forEach((c, i) => { const url = safe(() => live[i].toDataURL("image/jpeg", 0.6), ""); if (url && url.length < 300000) { const img = doc.createElement("img"); img.src = url; img.setAttribute("style", c.getAttribute("style") || ""); img.width = live[i].clientWidth || live[i].width; c.replaceWith(img); } });
+  root.querySelectorAll("script, noscript, iframe, object, embed, template, .fr-root, [data-fr-private], link[rel=preload], link[rel=modulepreload], link[rel=prefetch], base").forEach((n) => n.remove());
+  for (const n of root.querySelectorAll("*")) {
+    for (const a of [...n.attributes]) if (/^on/i.test(a.name) || (/^(href|src|action|formaction|xlink:href)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) n.removeAttribute(a.name);
+    if (n.tagName === "INPUT") { const t = (n.getAttribute("type") || "text").toLowerCase(); if (!["submit", "button", "reset", "image"].includes(t)) n.removeAttribute("value"); n.removeAttribute("checked"); }
+    else if (n.tagName === "TEXTAREA") n.textContent = "";
+    else if (n.tagName === "OPTION") n.removeAttribute("selected");
+  }
+  const head = root.querySelector("head") || root.insertBefore(doc.createElement("head"), root.firstChild);
+  const base = doc.createElement("base"); base.href = href; head.insertBefore(base, head.firstChild);
+  const body = root.querySelector("body");
+  if (body) { const mark = doc.createElement("div"); mark.id = "fr-view"; mark.setAttribute("style", `position:absolute;left:0;top:${Math.max(0, Math.round(sy))}px;width:1px;height:1px`); body.appendChild(mark); }
+  const html = "<!doctype html>\n" + root.outerHTML;
+  return html.length <= maxBytes ? html : "";
+}
+
 /** Sections of a page for reading depth: one per heading matching `sel` inside `root`, plus "top" for what comes before. */
 export function readingSections(root, sel) {
   const hs = [...root.querySelectorAll(sel)].filter((h) => !h.closest(".fr-root")).slice(0, 59);
@@ -404,6 +429,8 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     const u = ui();
     root.dataset.theme = theme(u);
     const shotP = allow("screenshot") ? takeShot() : Promise.resolve(null);
+    // no canvas to grab: offer a copy of the page instead (config.snapshot), taken now so it shows what they were looking at
+    const snapP = shotP.then((s) => (!s && allow("screenshot") && cfg.snapshot && web ? safe(() => pageSnapshot(document, { maxBytes: cfg.snapshot.maxBytes, scrollY }), "") : ""));
     const back = el("div", "fr-back"); dialog = back;
     const dlg = el("div", "fr-dlg"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-label", u.title);
     const h = el("h2"); h.innerHTML = svg(u.icon, 18); h.appendChild(document.createTextNode(u.title)); dlg.appendChild(h);
@@ -425,6 +452,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (allow("screenshot")) { dlg.append(row, img); }
     const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
     const sent = ["your text", "the page and build", "browser type and screen size", "recent errors and performance numbers"];
+    if (allow("visit")) sent.push("the pages you opened in this tab");
     if (allow("state")) sent.push("the app's current state");
     if (allow("device")) sent.push("a random id for this browser");
     what.appendChild(el("div", "", sent.join(", ") + "."));
@@ -441,13 +469,19 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     back.addEventListener("click", (e) => { if (e.target === back) close(); });
     cancel.addEventListener("click", close);
     let shot = null;
-    shotP.then((s) => { shot = s; if (s) { img.src = s; cb.disabled = false; img.hidden = false; } else lab.lastChild.textContent = " No screenshot available"; });
+    let snap = "";
+    Promise.all([shotP, snapP]).then(([s, p]) => {
+      shot = s; snap = p;
+      if (s) { img.src = s; cb.disabled = false; img.hidden = false; }
+      else if (p) { cb.disabled = false; lab.lastChild.textContent = " Attach a copy of this page"; }
+      else lab.lastChild.textContent = " No screenshot available";
+    });
     cb.addEventListener("change", () => { img.hidden = !cb.checked || !shot; });
     send.addEventListener("click", async () => {
       const text = ta.value.trim();
       if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
-      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null });
+      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "" });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(close, 900); }
       else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
     });
@@ -457,7 +491,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
   }
 
   /** Sends a report; resolves the server's answer ({ok, id}) or false. */
-  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit } = {}) {
+  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "" } = {}) {
     await cfgP;
     const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: state(), plugins: pluginContext(), context: { ...context(), ...(extra || {}) } };
     if (rating != null) doc.rating = rating;
@@ -465,6 +499,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (allow("visit")) doc.visit = visitTrail(true);
     if (kind === "edit" && edit) doc.edit = edit;
     if (screenshot && allow("screenshot")) doc.screenshot = screenshot;
+    if (snapshot && allow("screenshot") && cfg.snapshot) doc.snapshot = snapshot;
     if (kind !== "crash") doc.threadKey = threads.newKey();
     const r = await send("/report", doc, false);
     if (r && r.ok !== false && doc.threadKey && web && r.thread) threads.remember(r.id || doc.id, doc.threadKey, text, kind);

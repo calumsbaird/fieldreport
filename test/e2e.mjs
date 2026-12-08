@@ -108,7 +108,7 @@ for (const [ename, engine] of Object.entries(engines)) {
 server.close();
 
 // Suggested edits, the visit and reading depth: a second server with those turned on.
-const s2 = await start({ port: 0, config: { edits: { enabled: true }, collect: { reading: true, visit: true } } });
+const s2 = await start({ port: 0, bucket: true, config: { edits: { enabled: true }, snapshot: { enabled: true }, collect: { reading: true, visit: true } } });
 const q2 = async (sql, ...a) => (await s2.env.FR_DB.prepare(sql).bind(...a).all()).results;
 for (const [ename, engine] of Object.entries(engines)) {
   if (which !== "all" && which !== ename) continue;
@@ -144,6 +144,24 @@ for (const [ename, engine] of Object.entries(engines)) {
       assert.match(doc.edit.context, /^Paragraph 1 of this section/);
       assert.deepEqual(doc.visit.pages.map((p) => p.path), ["/", "/article.html"]);
       assert.equal(rows[0].thread_hash.length, 64, "an edit gets a thread like any report");
+    });
+    await step(`${tag}: a page without a canvas offers a copy of the page; it lands in the bucket without scripts or form entries`, async () => {
+      await page.evaluate(() => { const i = document.createElement("input"); i.id = "secret"; i.value = "typed secret"; document.querySelector("main").append(i); window.scrollTo(0, 400); });
+      await page.locator(".fr-btn").click();
+      await page.locator(".fr-dlg").waitFor();
+      await page.waitForFunction(() => !document.querySelector(".fr-attach").disabled, null, { timeout: 5000 });
+      assert.match(await page.locator(".fr-dlg .fr-row label").textContent(), /copy of this page/);
+      await page.locator(".fr-dlg textarea").fill(`page copy from ${tag}`);
+      await page.locator(".fr-attach").check();
+      await page.locator(".fr-send").click();
+      await page.locator(".fr-dlg").waitFor({ state: "detached" });
+      const row = (await q2("SELECT snap_key, doc FROM fr_reports WHERE text = ?1", `page copy from ${tag}`))[0];
+      assert.ok(row.snap_key, "snapshot stored");
+      const html = String(s2.env.FR_BUCKET.map.get(row.snap_key).body);
+      assert.match(html, /^<!doctype html>/i); assert.match(html, /<base href="http/); assert.match(html, /id="fr-view"/); assert.match(html, /Second section/);
+      assert.doesNotMatch(html, /<script/i); assert.doesNotMatch(html, /typed secret/); assert.doesNotMatch(html, /fr-root/);
+      assert.equal(JSON.parse(row.doc).snapshot.scroll[1] > 0, true);
+      await page.evaluate(() => { document.getElementById("secret").remove(); window.scrollTo(0, 0); });
     });
     await step(`${tag}: reading depth is sent when the page is left`, async () => {
       await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));

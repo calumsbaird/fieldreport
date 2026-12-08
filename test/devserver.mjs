@@ -3,14 +3,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { d1 } from "./d1.js";
+import { d1, r2 } from "./d1.js";
 import { withFieldreport, defineConfig } from "../src/worker/index.js";
 
 const ROOT = new URL("../examples/basic/public/", import.meta.url).pathname;
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css" };
 
-export function start({ port = 8787, config = {} } = {}) {
-  const env = { FR_DB: d1(), FR_ADMIN_TOKEN: "dev-admin-token", FR_AGENT_TOKEN: "dev-agent-token", FR_BUILD: "dev" };
+export function start({ port = 8787, config = {}, bucket = false } = {}) {
+  const env = { FR_DB: d1(), FR_ADMIN_TOKEN: "dev-admin-token", FR_AGENT_TOKEN: "dev-agent-token", FR_BUILD: "dev", ...(bucket ? { FR_BUCKET: r2() } : {}) };
   env.ASSETS = { fetch: async (req) => {
     const p = decodeURIComponent(new URL(req.url).pathname);
     const f = path.join(ROOT, p.endsWith("/") ? p + "index.html" : p);

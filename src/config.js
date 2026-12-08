@@ -74,6 +74,10 @@ export const DEFAULTS = {
   // path "/" serves ops at the root (an ops-only Worker). apps: "self" = this app's rows only, "*" = every app in the
   // database, or a list of app names: one inbox for many sites.
   ops: { path: "/fr/ops", accessTeam: "", accessAud: "", apps: "self" },
+  // Page snapshots: on pages without a canvas, the screenshot box attaches a copy of the page instead (the HTML as the
+  // reader saw it, with scripts, form entries and [data-fr-private] elements removed), stored in R2 (FR_BUCKET; without a
+  // bucket it is dropped) and shown on the ops page in a sandboxed frame. Uses the screenshot category. Off by default.
+  snapshot: { enabled: false, maxBytes: 2 * 1024 * 1024 },
   // Suggested edits: readers select text, change it and send it as a report of kind "edit". Off by default.
   edits: { enabled: false, selector: "main, article", maxChars: 2000 },
   // Reading depth (the reading category): time each section is on screen and how far down readers get, summed per
@@ -153,6 +157,7 @@ export function clientConfig(cfg, { country = "", consented = null, build = "" }
     ui: cfg.ui,
     limits: { text: cfg.limits.text, screenshot: cfg.limits.screenshot },
     edits: cfg.edits.enabled ? { selector: cfg.edits.selector, maxChars: cfg.edits.maxChars } : null,
+    snapshot: cfg.snapshot.enabled ? { maxBytes: cfg.snapshot.maxBytes } : null,
     reading: cfg.reading,
   };
 }

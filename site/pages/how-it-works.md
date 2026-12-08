@@ -45,7 +45,7 @@ Bind a D1 database, apply the migration, and `npx fieldreport check https://your
 | Which build | the Worker version id | nothing |
 | Device class | iPhone, Android phone, Desktop | nothing |
 | Recent errors | the last script errors on this page | crash capture |
-| Screenshot | the page as they saw it | the reader ticks the box |
+| Screenshot | the page as they saw it: an image of a canvas, or a copy of the page on text sites | the reader ticks the box |
 | App state | the current view, a level, a setting | the site opts in |
 | The visit | entry page, referrer, pages seen, reading depth | planned (G9) |
 

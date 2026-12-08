@@ -1,7 +1,8 @@
 # Changelog
 
 ## 0.2.0 (2026-12-08)
-Everything new is off by default: upgrading changes nothing until a site turns it on. Apply migration `0002_reading.sql`.
+Everything new is off by default: upgrading changes nothing until a site turns it on. Apply migrations `0002_reading.sql` and `0003_snapshots.sql`.
+- **Page snapshots** (`snapshot.enabled`, needs an R2 bucket; migration `0003_snapshots.sql`): on pages without a canvas the screenshot box attaches a copy of the page (scripts, form entries, iframes and `[data-fr-private]` removed). Ops shows it in a sandboxed frame at the reader's width and scroll; retention and erase delete it.
 - **Suggested edits** (`edits.enabled`): readers select text, tap "Suggest edit", change it and send. A report of kind `edit` with the text before and after, the paragraph and the nearest heading; same thread and inbox. Ops shows a word diff.
 - **The visit** (`collect.visit`): the pages opened in this tab, how far down each, the entry page and referrer host, sent only with a report.
 - **Reading depth** (the `reading` category, consent where required): seconds per section and the furthest point, summed per page, section and day in `fr_reading`. No per-visitor rows. Ops page `/reading`.

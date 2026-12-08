@@ -8,4 +8,6 @@
   "preview_urls": false,
   "routes": [{ "pattern": "ops.csbaird.com", "custom_domain": true }],
   "d1_databases": [{ "binding": "FR_DB", "database_name": "fieldreport", "database_id": "8168994f-4ea6-4f8b-aad9-1baefc15de8a" }]
+  // screenshots and page copies (R2), deleted by retention with their reports
+  "r2_buckets": [{ "binding": "FR_BUCKET", "bucket_name": "fieldreport" }],
 }

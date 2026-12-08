@@ -7,7 +7,7 @@
 //   {ops}/owner      mark this browser as the owner's (config.owner.cookie), or forget it
 import { esc, html, err, sameOrigin, str } from "./http.js";
 import { listReports, getReport, isOwner, ownerToken } from "./api.js";
-import { getShot, addEvent, STAGES } from "./store.js";
+import { getShot, getSnapshot, addEvent, STAGES } from "./store.js";
 import { fieldStats } from "./health.js";
 
 const CSS = `:root{color-scheme:light dark;--fg:#1c1b19;--bg:#faf9f6;--sub:#6b6862;--line:#e4e2dc;--chip:#efede8}
@@ -57,6 +57,15 @@ function visitHtml(v) {
   const rows = (v.pages || []).map((p) => `<tr><td>${esc(p.path)}</td><td class="n">${p.s == null ? "" : `${Math.round(p.s)} s`}</td><td class="n">${p.depth == null ? "" : `${Math.round(p.depth)}%`}</td></tr>`).join("");
   return `<h2>The visit</h2><p>Came from <b>${esc(v.referrer || "direct or unknown")}</b> · entered at ${esc(v.entry || "–")}</p>
 <table><tr><th>Page</th><th class="n">At</th><th class="n">Read to</th></tr>${rows || `<tr><td colspan="3" class="sub">No pages.</td></tr>`}</table>`;
+}
+
+/** The page copy in a sandboxed frame at the reader's width, with where they had scrolled to. */
+function snapHtml(P, r) {
+  if (!r.has_snapshot) return "";
+  const s = r.doc?.snapshot || {}, w = Math.min(Math.max(s.viewport?.[0] || 1024, 320), 1600), h = Math.min(Math.max(s.viewport?.[1] || 700, 400), 1000);
+  const src = `${P}/r/${esc(r.id)}/snapshot`;
+  return `<h2>The page they saw</h2><p class="sub">${w}×${h} viewport${s.scroll?.[1] ? `, scrolled ${Math.round(s.scroll[1])} px down` : ""} · <a href="${src}" target="_blank" rel="noopener">open full size</a></p>
+<div class="wrap"><iframe src="${src}#fr-view" sandbox title="Page snapshot" loading="lazy" style="width:${w}px;max-width:100%;height:${h}px;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe></div>`;
 }
 
 export async function opsRoute(request, env, b, cfg, sub, url, hooks = {}) {
@@ -135,6 +144,8 @@ ${body || `<p class="sub">No reading data yet. It needs the reading category on 
   }
   let m = /^\/r\/([\w-]{4,64})\/shot$/.exec(sub);
   if (m) { const row = await b.db.prepare("SELECT app, shot, shot_key FROM fr_reports WHERE id = ?1").bind(m[1]).first(); return (row && may(cfg, row.app) && (await getShot(b, row))) || err(404, "no screenshot"); }
+  m = /^\/r\/([\w-]{4,64})\/snapshot$/.exec(sub);
+  if (m) { const row = await b.db.prepare("SELECT app, snap_key FROM fr_reports WHERE id = ?1").bind(m[1]).first(); return (row && may(cfg, row.app) && (await getSnapshot(b, row.snap_key))) || err(404, "no snapshot"); }
   m = /^\/r\/([\w-]{4,64})\/event$/.exec(sub);
   if (m && request.method === "POST") {
     if (!sameOrigin(request, url)) return err(403, "cross-origin request refused");
@@ -156,7 +167,7 @@ ${body || `<p class="sub">No reading data yet. It needs the reading category on 
     const { edit: _e, visit, analytics, ...rest } = r.doc || {};
     return page("Report", `<h1>${esc(r.kind)} · ${esc(r.text.slice(0, 80))}</h1>
 <p>${apps.length > 1 ? `<b>${esc(r.app)}</b> · ` : ""}<span class="chip">${esc(r.stage)}</span> ${esc(r.source)} · ${esc(r.device)} ${esc(r.country)} · build ${esc(r.build)} · ${esc(r.path)} · ${r.count > 1 ? `${r.count} times · ` : ""}<span class="sub">${esc(r.created_at)}</span>${r.test ? " · <b>test browser</b>" : ""}${r.owner ? " · owner" : ""}</p>
-<pre>${esc(r.text)}</pre>${edit}${r.has_shot ? `<p><img src="${P}/r/${esc(r.id)}/shot" alt="screenshot"></p>` : ""}
+<pre>${esc(r.text)}</pre>${edit}${r.has_shot ? `<p><img src="${P}/r/${esc(r.id)}/shot" alt="screenshot"></p>` : ""}${snapHtml(P, r)}
 <h2>Thread</h2><table>${evs || `<tr><td class="sub">No events yet.</td></tr>`}</table>
 <form method="post" action="${P}/r/${esc(r.id)}/event"><select name="stage"><option value="">(message only)</option>${STAGES.map((s) => `<option>${s}</option>`).join("")}</select><input name="text" placeholder="Reply shown to the reporter"><button>Add</button></form>
 ${visitHtml(visit)}${analytics ? `<h2>Site analytics</h2><pre>${esc(JSON.stringify(analytics, null, 2))}</pre>` : ""}
