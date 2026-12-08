@@ -9,5 +9,5 @@ export default withFieldreport({
   privacy: { page: false },
   ui: { button: false },
   owner: { cookie: "fr_owner", domain: ".csbaird.com" },
-  ops: { path: "/", apps: "*", accessTeam: "https://csbaird.cloudflareaccess.com", accessAud: "" /* set once the Access app exists */ },
+  ops: { path: "/", apps: "*", accessTeam: "https://csbaird.cloudflareaccess.com", accessAud: "1c9f0283bae7e43dd9abcbc28c378af6b63701e36dbece63801934232e114d4b" /* Access app "ops (all sites, fieldreport)"; not a secret */ },
 });

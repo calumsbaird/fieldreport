@@ -1,6 +1,6 @@
 {
   // fieldreport.csbaird.com: the project site, running on fieldreport itself (src/worker.js).
-  // Deploy from site/: npm ci && npm run build && npx wrangler deploy
+  // Deploy from site/: npm ci && npm run build && npx wrangler deploy (Workers Builds does this on each merge to main)
   "name": "fieldreport-site",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
