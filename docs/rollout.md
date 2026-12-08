@@ -32,7 +32,8 @@ that sets the `Cloudflare-Workers-Version-Key` request header. Set `CF_AFFINITY_
 | `baselineHours` | 24 | older builds' visits in this window are the baseline |
 | `minSessions`, `minErrors` | 10, 3 | evidence needed before judging |
 | `ratio`, `margin` | 2, 0.1 | worse than 2× the baseline share and more than baseline + 10 points |
-| `rollback` | true | false = report only |
+| `rollback` | false | true = put the previous version back (needs `CF_API_TOKEN`, `CF_ACCOUNT_ID`) |
+| `serverErrors` | true | also require the Worker's own 5xx share to rise: visit telemetry comes from browsers and can be forged |
 
 It only rolls back the version whose first traffic came 10 minutes before to 30 minutes after the build's first visit,
 so a stale tab or another Worker's deploy never triggers it.

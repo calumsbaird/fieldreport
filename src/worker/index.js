@@ -96,16 +96,25 @@ export function createFieldreport(config, hooks = {}) {
 export async function retention(b, cfg, nowMs = Date.now()) {
   const d = (days) => nowIso(nowMs - days * 864e5);
   const r = cfg.retentionDays, app = cfg.app;
-  const shotCut = d(r.screenshots);
-  const keys = await b.db.prepare("SELECT shot_key FROM fr_reports WHERE app = ?1 AND shot_key IS NOT NULL AND created_at < ?2 LIMIT 1000").bind(app, shotCut).all();
-  await deleteShots(b, (keys.results || []).map((x) => x.shot_key));
-  const shots = await b.db.prepare("UPDATE fr_reports SET shot = NULL, shot_key = NULL WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL) AND created_at < ?2").bind(app, shotCut).run();
-  await b.db.prepare("DELETE FROM fr_events WHERE report_id IN (SELECT id FROM fr_reports WHERE app = ?1 AND updated_at < ?2)").bind(app, d(r.reports)).run();
-  const reports = await b.db.prepare("DELETE FROM fr_reports WHERE app = ?1 AND updated_at < ?2").bind(app, d(r.reports)).run();
+  const shotCut = d(r.screenshots), repCut = d(r.reports);
+  // screenshots first, in batches: the object goes before the row that points to it, so nothing is left behind in R2
+  let shots = 0;
+  for (let i = 0; i < 100; i++) {
+    const rows = (await b.db.prepare("SELECT id, shot_key FROM fr_reports WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL) AND (created_at < ?2 OR updated_at < ?3) LIMIT 500").bind(app, shotCut, repCut).all()).results || [];
+    if (!rows.length) break;
+    await deleteShots(b, rows.map((x) => x.shot_key).filter(Boolean));
+    for (let j = 0; j < rows.length; j += 50) {
+      const ids = rows.slice(j, j + 50).map((x) => x.id);
+      const res = await b.db.prepare(`UPDATE fr_reports SET shot = NULL, shot_key = NULL WHERE id IN (${ids.map((_, k) => `?${k + 1}`).join(",")})`).bind(...ids).run();
+      shots += res?.meta?.changes ?? 0;
+    }
+  }
+  await b.db.prepare("DELETE FROM fr_events WHERE report_id IN (SELECT id FROM fr_reports WHERE app = ?1 AND updated_at < ?2)").bind(app, repCut).run();
+  const reports = await b.db.prepare("DELETE FROM fr_reports WHERE app = ?1 AND updated_at < ?2").bind(app, repCut).run();
   const sessions = await b.db.prepare("DELETE FROM fr_sessions WHERE app = ?1 AND updated_at < ?2").bind(app, d(r.sessions)).run();
   const requests = await b.db.prepare("DELETE FROM fr_requests WHERE app = ?1 AND minute < ?2").bind(app, d(r.requests).slice(0, 16)).run();
   const n = (x) => x?.meta?.changes ?? 0;
-  return { screenshots: n(shots), reports: n(reports), sessions: n(sessions), requests: n(requests) };
+  return { screenshots: shots, reports: n(reports), sessions: n(sessions), requests: n(requests) };
 }
 
 /**

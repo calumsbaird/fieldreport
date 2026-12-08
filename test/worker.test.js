@@ -235,6 +235,36 @@ test("retention deletes old rows and screenshots", async () => {
   const r = await retention({ db: env.FR_DB, bucket: env.FR_BUCKET }, fr.config);
   assert.equal(r.reports, 1); assert.equal(r.screenshots, 1);
   assert.equal(env.FR_BUCKET.map.size, 0);
+  // more than one batch: every object goes, and no row is cleared without its object being deleted
+  for (let i = 0; i < 1105; i++) { await ins(`many-${i}`, mid, `fr/site/m${i}.jpeg`); await env.FR_BUCKET.put(`fr/site/m${i}.jpeg`, new Uint8Array(1)); }
+  const r2b = await retention({ db: env.FR_DB, bucket: env.FR_BUCKET }, fr.config);
+  assert.equal(r2b.screenshots, 1105); assert.equal(env.FR_BUCKET.map.size, 0);
+});
+
+test("review fixes: reserved health ids, allow-listed context, crash screenshots need auto, body cap, admin CSRF", async () => {
+  const { call, db, env, fr } = setup({ preset: "standard" });
+  // a visitor can't squat a health report's id
+  const sq = await call("/fr/report", { method: "POST", body: { id: "health-0123456789abcdef0123", kind: "bug", text: "x" } });
+  assert.notEqual(sq.body.id, "health-0123456789abcdef0123");
+  // EU, no consent: no tap target text, no nested ids, no telemetry numbers
+  await call("/fr/report", { method: "POST", country: "DE", body: { id: "rep-filt1", kind: "crash", text: "boom", screenshot: "data:image/jpeg;base64,/9j/4AAQ",
+    context: { view: { path: "/a", target: { tag: "a", text: "jane@example.com", deviceId: "d1234567890abcdef" }, deviceId: "d1234567890abcdef" }, fps: { p50: 60 }, memory: { heapMB: 3 }, errors: [{ message: "m", deviceId: "zz" }] } } });
+  const row = await db.prepare("SELECT doc, shot FROM fr_reports WHERE id = 'rep-filt1'").first();
+  assert.doesNotMatch(row.doc, /jane|d1234567890abcdef|zz/); assert.equal(JSON.parse(row.doc).context.fps, undefined);
+  assert.equal(row.shot, null, "crash screenshots need screenshot: auto");
+  // chunked body over the cap is refused without reading it all
+  const big = new ReadableStream({ i: 0, pull(c) { if (this.i++ > 200) c.close(); else c.enqueue(new Uint8Array(64 * 1024)); } });
+  const r = new Request(ORIGIN + "/fr/tel", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: big, duplex: "half" });
+  Object.defineProperty(r, "cf", { value: { country: "CA" } });
+  assert.equal((await fr.handle(r, env, null)).status, 413);
+  // admin POST from another site with an Access cookie (no bearer) is refused
+  const x = await call("/fr/admin/erase", { method: "POST", body: { deviceId: "d1234567890abcdef" }, headers: { origin: "https://evil.test", "sec-fetch-site": "cross-site" } });
+  assert.equal(x.status, 403);
+  // agent url that doesn't parse is a 200 with no path, not a 500
+  const ag = await call("/fr/agent/report", { method: "POST", headers: { authorization: "Bearer agent-secret-token" }, body: { agent: "bot", text: "t", url: "http://[" } });
+  assert.equal(ag.status, 200);
+  // lowercase consent regions still work
+  assert.equal(allowed(defineConfig({ app: "a", preset: "standard", privacy: { consentRegions: ["de"] } }), "DE", null).telemetry, false);
 });
 
 test("watch: judges a bad build and rolls back the deploy that shipped it", async () => {
@@ -258,7 +288,17 @@ test("watch: judges a bad build and rolls back the deploy that shipped it", asyn
   for (const [i, r] of rows.entries()) await env.FR_DB.prepare("INSERT INTO fr_sessions (id, app, build, errors, doc, created_at, updated_at) VALUES (?1, 'x', ?2, ?3, '{}', ?4, ?4)").bind(`s-${i}-xxxx`, r.build, r.errors, r.at).run();
   const posted = [];
   const fetchImpl = async (u, o = {}) => { if (o.method === "POST") { posted.push(JSON.parse(o.body)); return new Response("{}"); } return new Response(JSON.stringify({ result: { deployments: deps } })); };
-  const fr = createFieldreport({ app: "x", watch: { worker: "x-worker" } });
+  // off by default: report only
+  const def = await runWatch(env, { db: env.FR_DB }, createFieldreport({ app: "x", watch: { worker: "x-worker" } }).config, { nowMs: now, fetchImpl });
+  assert.equal(def.rollback.done, false); assert.match(def.rollback.why, /rollback is false/);
+  await env.FR_DB.prepare("DELETE FROM fr_reports").run();
+  // on, but client-reported errors alone (forgeable) don't roll back: the Worker's own 5xx must rise too
+  const fr = createFieldreport({ app: "x", watch: { worker: "x-worker", rollback: true } });
+  const quiet = await runWatch(env, { db: env.FR_DB }, fr.config, { nowMs: now, fetchImpl });
+  assert.equal(quiet.rollback.done, false); assert.match(quiet.rollback.why, /5xx/); assert.equal(posted.length, 0);
+  await env.FR_DB.prepare("DELETE FROM fr_reports").run();
+  const rq = (minAgo, status, n) => env.FR_DB.prepare("INSERT INTO fr_requests (app, minute, path, status, country, bot, n) VALUES ('x', ?1, '/', ?2, '', 0, ?3)").bind(iso(minAgo).slice(0, 16), status, n).run();
+  await rq(300, 2, 1000); await rq(300, 5, 1); await rq(10, 2, 100); await rq(10, 5, 20);
   const out = await runWatch(env, { db: env.FR_DB }, fr.config, { nowMs: now, fetchImpl });
   assert.equal(out.filed, true); assert.equal(out.rollback.done, true);
   assert.equal(posted[0].versions[0].version_id, "v1");

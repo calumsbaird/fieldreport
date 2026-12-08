@@ -38,7 +38,8 @@ for (const [ename, engine] of Object.entries(engines)) {
       await page.locator(".fr-kinds button[data-kind=feature]").click();
       await page.locator(".fr-dlg textarea").fill(`idea from ${tag}`);
       await page.waitForFunction(() => !document.querySelector(".fr-attach").disabled, null, { timeout: 5000 });
-      assert.equal(await page.locator(".fr-attach").isChecked(), true);
+      assert.equal(await page.locator(".fr-attach").isChecked(), false, "screenshot is opt-in per report");
+      await page.locator(".fr-attach").check();
       const overflow = await page.evaluate(() => document.querySelector(".fr-dlg").scrollWidth > document.querySelector(".fr-dlg").clientWidth + 1);
       assert.equal(overflow, false, "dialog has no horizontal overflow");
       if (shotsDir) await page.screenshot({ path: `${shotsDir}/${ename}-${vname}-dialog.png` });

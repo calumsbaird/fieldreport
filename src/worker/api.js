@@ -7,6 +7,8 @@ import { healthOnTel } from "./health.js";
 
 const SHOT_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const PEOPLE = new Set(["bug", "feature", "feedback", "survey"]);
+/** A sender's own id for a report (so retries dedupe), unless malformed or in the server's reserved `health-` space. */
+const clientId = (id) => (idOk(id) && !/^health-/i.test(id) ? id : crypto.randomUUID());
 const AGENT_KINDS = new Set(["agent", "bug", "feature", "feedback"]);
 
 /** What this visitor accepted: array of categories, or null when they never decided (cookie fr_consent). */
@@ -27,29 +29,54 @@ export function visitor(cfg, request) {
   };
 }
 
-/** Keeps only what the policy allows from a client report or telemetry doc. Unknown top-level fields are dropped. */
+// Shallow copy of an object keeping only finite numbers (and null), at most `max` keys with short names.
+function numsOnly(o, max = 20) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return undefined;
+  const out = {};
+  for (const [k, v] of Object.entries(o).slice(0, max)) if (/^\w{1,30}$/.test(k) && (v === null || (typeof v === "number" && Number.isFinite(v)))) out[k] = v;
+  return out;
+}
+const numArr = (a, n) => (Array.isArray(a) ? a.slice(0, n).map((x) => (typeof x === "number" && Number.isFinite(x) ? x : 0)) : undefined);
+
+/** Where on the page and what was last tapped. The tapped element's text is never kept; the element itself needs `reading`. */
+function viewOf(v, allow) {
+  if (!v || typeof v !== "object") return undefined;
+  const out = { path: str(v.path, 300), scroll: numArr(v.scroll, 2), viewport: numArr(v.viewport, 2) };
+  const t = v.target;
+  if (allow.reading && t && typeof t === "object") out.target = { tag: str(t.tag, 20), id: str(t.id, 60), cls: str(t.cls, 80), rect: numArr(t.rect, 4), x: num(t.x), y: num(t.y), t: num(t.t) };
+  return out;
+}
+
+/**
+ * Keeps only what the policy allows from a client report or telemetry doc. Allow-list: every kept field is named here
+ * with its type and size; anything else, at any depth, is dropped.
+ */
 export function filterDoc(d, allow, cfg) {
   const out = {};
   const ctx = d.context && typeof d.context === "object" ? d.context : {};
   const keep = {};
-  // context the site always gets with a report it receives: where and on what (no identifiers)
-  if (ctx.view && typeof ctx.view === "object") keep.view = ctx.view;
-  if (Array.isArray(ctx.errors)) keep.errors = ctx.errors.slice(-10);
-  if (ctx.load && typeof ctx.load === "object") keep.load = ctx.load;
-  if (ctx.screen) keep.screen = ctx.screen;
+  // always kept with a report the site may receive: where it happened, the errors, the screen (no identifiers)
+  keep.view = viewOf(ctx.view, allow);
+  if (Array.isArray(ctx.errors)) keep.errors = ctx.errors.slice(-10).map((e) => (typeof e === "string" ? str(e, 500) : e && typeof e === "object" ? { message: str(e.message, 500), stack: str(e.stack, 2000), t: num(e.t) } : null)).filter(Boolean);
+  keep.screen = numArr(ctx.screen, 3);
   if (ctx.env && typeof ctx.env === "object") keep.env = { webdriver: !!ctx.env.webdriver, lang: str(ctx.env.lang, 20), theme: str(ctx.env.theme, 10) };
-  for (const k of ["fps", "memory", "longTasks", "vitals"]) if (ctx[k] && typeof ctx[k] === "object") keep[k] = ctx[k]; // numbers about the page, no identifiers
-  if (allow.perf && ctx.spans) keep.spans = ctx.spans;
-  if (allow.perf && ctx.gpu) keep.gpu = ctx.gpu;
-  if (allow.state && d.state !== undefined) out.state = d.state;
-  if (d.plugins && typeof d.plugins === "object") {
+  // numbers about this visit: the telemetry category
+  if (allow.telemetry) {
+    keep.load = numsOnly(ctx.load);
+    for (const k of ["fps", "memory", "longTasks", "vitals"]) keep[k] = numsOnly(ctx[k]);
+  }
+  if (allow.perf && ctx.spans && typeof ctx.spans === "object") keep.spans = Object.fromEntries(Object.entries(ctx.spans).slice(0, 50).map(([k, v]) => [str(k, 40), numsOnly(v)]));
+  if (allow.perf) keep.gpu = numsOnly(ctx.gpu, 50);
+  if (allow.state && d.state !== undefined) out.state = JSON.stringify(d.state).length <= 16384 ? d.state : { truncated: true };
+  if (allow.state && d.plugins && typeof d.plugins === "object") {
     // plugin context is app state: allowed with `state`. Each plugin's part is capped.
-    if (allow.state) out.plugins = Object.fromEntries(Object.entries(d.plugins).slice(0, 20).map(([k, v]) => [k.slice(0, 40), JSON.stringify(v ?? null).length <= 4096 ? v : { truncated: true }]));
+    out.plugins = Object.fromEntries(Object.entries(d.plugins).slice(0, 20).map(([k, v]) => [k.slice(0, 40), JSON.stringify(v ?? null).length <= 4096 ? v : { truncated: true }]));
   }
   if (d.cause) out.cause = str(d.cause, 40);
   if (d.stack) out.stack = str(d.stack, 8000);
   if (d.rating !== undefined) out.rating = num(d.rating);
   if (d.question) out.question = str(d.question, 300);
+  for (const k of Object.keys(keep)) if (keep[k] === undefined) delete keep[k];
   out.context = keep;
   return out;
 }
@@ -89,14 +116,14 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const kind = CLIENT_KINDS.has(d.kind) ? d.kind : "bug";
   if (kind === "crash" ? !v.allow.crashes : !v.allow.reports) return json({ ok: true, stored: false, reason: "not collected by this site's policy" });
   let shotUrl = null;
-  if (d.screenshot != null && v.allow.screenshot) {
+  if (d.screenshot != null && (kind === "crash" ? v.allow.screenshot === "auto" : v.allow.screenshot)) {
     if (typeof d.screenshot !== "string" || !SHOT_RE.test(d.screenshot)) return err(400, "screenshot must be an image data URL");
     if (d.screenshot.length > cfg.limits.screenshot) return err(413, "screenshot too large");
     shotUrl = d.screenshot;
   }
   const text = str(d.text, cfg.limits.text).trim();
   if (PEOPLE.has(kind) && !text && d.rating == null) return err(400, "text missing");
-  const id = idOk(d.id) ? d.id : crypto.randomUUID();
+  const id = clientId(d.id);
   const exists = await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1").bind(id).first();
   if (exists) return json({ ok: true, id, dup: true }); // a retried send
   const build = str(d.build, 64);
@@ -127,7 +154,7 @@ async function postTel(request, env, b, cfg, hooks, ctx) {
   if (!idOk(d.sessionId)) return err(400, "sessionId missing or malformed");
   const at = nowIso();
   const doc = filterDoc(d, v.allow, cfg);
-  doc.stages = Array.isArray(d.stages) ? d.stages.slice(0, 50) : undefined;
+  doc.stages = Array.isArray(d.stages) ? d.stages.slice(0, 50).filter(Array.isArray).map(([n, ms]) => [str(n, 40), num(ms)]) : undefined;
   doc.visibleS = num(d.visibleS);
   doc.path = str(d.path, 300);
   const errors = Array.isArray(d.context?.errors) ? Math.min(Number(d.errorCount) || d.context.errors.length, 1e6) : 0;
@@ -199,15 +226,17 @@ async function agentReport(request, env, b, cfg, hooks, ctx) {
     if (typeof d.screenshot !== "string" || !SHOT_RE.test(d.screenshot) || d.screenshot.length > cfg.limits.screenshot) return err(400, "bad screenshot");
     shotUrl = d.screenshot;
   }
-  const id = idOk(d.id) ? d.id : crypto.randomUUID();
+  const id = clientId(d.id);
   if (await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1").bind(id).first()) return json({ ok: true, id, dup: true });
   const fingerprint = d.fingerprint ? await shortHash(`agent|${agent}|${str(d.fingerprint, 200)}`) : "";
   const doc = { context: { url: str(d.url, 500), selector: str(d.selector, 300), runId: str(d.runId, 100), severity: str(d.severity, 20) }, data: JSON.stringify(d.data ?? null).length <= 16384 ? d.data ?? null : { truncated: true } };
-  const res = await storeReport(b, cfg, { id, app: cfg.app, kind, source: `agent:${agent}`, build: str(d.build, 64), path: str(d.path || (d.url ? new URL(d.url, "https://x").pathname : ""), 300),
+  const res = await storeReport(b, cfg, { id, app: cfg.app, kind, source: `agent:${agent}`, build: str(d.build, 64), path: str(d.path || (d.url ? pathOf(d.url) : ""), 300),
     sessionId: null, deviceId: "", cc: "", device: "", text, fingerprint, test: false, owner: false, threadHash: "", shotUrl, doc });
   if (!res.dup) await later(ctx, afterReport(env, b, cfg, hooks, { id: res.id, kind, source: `agent:${agent}`, text, build: d.build, at: res.at }));
   return json({ ok: true, id: res.id, dup: res.dup });
 }
+
+const pathOf = (u) => { try { return new URL(String(u), "https://x").pathname; } catch { return ""; } };
 
 // ---- admin API (Bearer FR_ADMIN_TOKEN, or the ops page's Access login) ----
 const parse = (x) => { try { return JSON.parse(x); } catch { return null; } };
@@ -256,6 +285,7 @@ async function admin(request, env, b, cfg, sub, url) {
 /** Dispatches {base}/* API routes. Returns a Response, or null when the path is not one of ours. */
 export async function apiRoute(request, env, ctx, b, cfg, hooks, sub, url, isAdmin) {
   const m = request.method;
+  if (sub.startsWith("admin/") && m !== "GET" && !bearer(request) && !sameOrigin(request, url)) return err(403, "cross-origin request refused");
   if (sub.startsWith("admin/")) return (await isAdmin()) ? admin(request, env, b, cfg, sub.slice(6), url) : err(401, "unauthorised");
   if (sub === "agent/report") return m === "POST" ? agentReport(request, env, b, cfg, hooks, ctx) : err(405, "method not allowed");
   const th = /^reports\/([\w-]{4,64})\/thread$/.exec(sub);

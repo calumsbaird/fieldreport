@@ -100,7 +100,7 @@ export function init(o = {}) {
     if (!(el instanceof Element)) return null;
     const r = el.getBoundingClientRect();
     const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
-    return { tag: el.tagName.toLowerCase(), id: clip(el.id, 60), cls: clip(cls, 80), text: el.matches("input,textarea,select,[contenteditable]") ? "" : clip(el.textContent?.trim().replace(/\s+/g, " "), 60), rect: [r.left, r.top, r.width, r.height].map(Math.round) };
+    return { tag: el.tagName.toLowerCase(), id: clip(el.id, 60), cls: clip(cls, 80), rect: [r.left, r.top, r.width, r.height].map(Math.round) };
   };
   const onTap = (e) => { if (!e.target?.closest?.(".fr-root")) lastTarget = { ...describe(e.target), x: Math.round(e.clientX), y: Math.round(e.clientY), t: now() }; };
   document.addEventListener("pointerdown", onTap, true);
@@ -114,7 +114,7 @@ export function init(o = {}) {
   function context() {
     summarise();
     const c = {
-      view: { path: location.pathname, scroll: [Math.round(scrollX), Math.round(scrollY)], viewport: [innerWidth, innerHeight], target: lastTarget },
+      view: { path: location.pathname, scroll: [Math.round(scrollX), Math.round(scrollY)], viewport: [innerWidth, innerHeight], target: allow("reading") ? lastTarget : undefined },
       errors: rec.errors.slice(-5), load: rec.load, screen: [screen.width, screen.height, devicePixelRatio || 1],
       env: { webdriver: !!navigator.webdriver, lang: navigator.language, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light" },
       fps: { ...rec.fps, lowS: Math.round(rec.fps.lowS) }, memory: { ...rec.memory }, longTasks: { ...rec.longTasks }, vitals: { ...rec.vitals },
@@ -366,7 +366,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     back.addEventListener("click", (e) => { if (e.target === back) close(); });
     cancel.addEventListener("click", close);
     let shot = null;
-    shotP.then((s) => { shot = s; if (s) { img.src = s; cb.disabled = false; cb.checked = true; img.hidden = false; } else lab.lastChild.textContent = " No screenshot available"; });
+    shotP.then((s) => { shot = s; if (s) { img.src = s; cb.disabled = false; img.hidden = false; } else lab.lastChild.textContent = " No screenshot available"; });
     cb.addEventListener("change", () => { img.hidden = !cb.checked || !shot; });
     send.addEventListener("click", async () => {
       const text = ta.value.trim();

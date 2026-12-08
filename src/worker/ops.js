@@ -51,6 +51,7 @@ export async function opsRoute(request, env, b, cfg, sub, url) {
     const form = await request.formData();
     const stage = STAGES.includes(form.get("stage")) ? form.get("stage") : "";
     const text = str(form.get("text"), 2000);
+    if (!(await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1 AND app = ?2").bind(m[1], cfg.app).first())) return err(404, "not found");
     if (stage || text) await addEvent(b.db, m[1], { stage, text, by: "owner" });
     return new Response(null, { status: 303, headers: { location: `${P}/r/${m[1]}` } });
   }

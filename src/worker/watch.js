@@ -62,6 +62,19 @@ export async function rollback(env, worker, v, fetchImpl = globalThis.fetch) {
   return { done: true, from: p.from, to: p.to };
 }
 
+/**
+ * Server-side evidence for a rollback: the Worker's own 5xx share since the build was first seen against the baseline
+ * hours before. Visit telemetry comes from browsers and can be forged; the request log is written by the Worker itself.
+ */
+export async function serverErrorsRose(b, cfg, v, w) {
+  const minute = (ms) => new Date(ms).toISOString().slice(0, 16);
+  const since = Date.parse(v.since), q = "SELECT COALESCE(SUM(n), 0) AS n, COALESCE(SUM(CASE WHEN status = 5 THEN n ELSE 0 END), 0) AS e FROM fr_requests WHERE app = ?1 AND bot = 0 AND minute >= ?2 AND minute < ?3";
+  const now = await b.db.prepare(q).bind(cfg.app, minute(since), "9999").first();
+  const old = await b.db.prepare(q).bind(cfg.app, minute(since - w.baselineHours * 36e5), minute(since)).first();
+  const share = now?.n ? now.e / now.n : 0, base = old?.n ? old.e / old.n : 0;
+  return { rose: (now?.e || 0) >= w.minErrors && share > w.ratio * base, server5xx: now?.e || 0, share: r3(share), base: r3(base) };
+}
+
 /** The cron job for this app. Returns { verdict, filed, rollback } (or { off }). */
 export async function runWatch(env, b, cfg, { nowMs = Date.now(), fetchImpl } = {}) {
   const w = cfg.watch;
@@ -73,7 +86,13 @@ export async function runWatch(env, b, cfg, { nowMs = Date.now(), fetchImpl } = 
   if (!v?.bad) return { verdict: v };
   const fp = await shortHash(`health|rollout-errors|${v.build}`);
   if (await b.db.prepare("SELECT id FROM fr_reports WHERE app = ?1 AND fingerprint = ?2").bind(cfg.app, fp).first()) return { verdict: v, filed: false }; // once per build
-  const rb = w.rollback ? await rollback(env, w.worker, v, fetchImpl) : { done: false, why: "config.watch.rollback is false" }; // throws: nothing filed, retried next run
+  let rb;
+  if (!w.rollback) rb = { done: false, why: "config.watch.rollback is false" };
+  else {
+    const se = w.serverErrors ? await serverErrorsRose(b, cfg, v, w) : { rose: true };
+    rb = se.rose ? await rollback(env, w.worker, v, fetchImpl) // throws: nothing filed, retried next run
+      : { done: false, why: `the Worker's own 5xx share did not rise (${se.server5xx} errors, ${Math.round(se.share * 100)}% vs ${Math.round(se.base * 100)}%); client reports alone don't roll back` };
+  }
   const label = `New build ${v.build}: ${v.withErrors}/${v.sessions} visits with errors (${Math.round(v.share * 100)}%) vs ${Math.round(v.base * 100)}% before; ${rb.done ? `rolled ${w.worker} back to ${rb.to}` : `not rolled back (${rb.why})`}`;
   const f = await fileHealth(env, b, cfg, { rule: "rollout-errors", label, build: v.build, numbers: { ...v, rollback: rb }, scope: "rollout" });
   return { verdict: v, filed: f.new, rollback: rb };

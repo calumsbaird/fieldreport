@@ -28,8 +28,22 @@ export async function readJson(request, cap) {
   if (!/^application\/(json|[\w.+-]+\+json)\b/i.test(ct) && !/^text\/plain\b/i.test(ct)) return { status: 415, error: "expected a JSON body" };
   const len = Number(request.headers.get("content-length"));
   if (Number.isFinite(len) && len > cap) return { status: 413, error: "body too large" };
-  const buf = await request.arrayBuffer();
-  if (buf.byteLength > cap) return { status: 413, error: "body too large" };
+  // read the stream and stop at the cap: a chunked body has no content-length to check first
+  const chunks = [];
+  let size = 0;
+  if (request.body) {
+    const reader = request.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > cap) { reader.cancel().catch(() => {}); return { status: 413, error: "body too large" }; }
+      chunks.push(value);
+    }
+  }
+  const buf = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { buf.set(c, at); at += c.byteLength; }
   let doc;
   try { doc = JSON.parse(new TextDecoder().decode(buf)); } catch { return { status: 400, error: "invalid JSON" }; }
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { status: 400, error: "expected a JSON object" };

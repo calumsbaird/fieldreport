@@ -66,7 +66,7 @@ export const DEFAULTS = {
   requests: { sample: 1, skip: ["/fr/", "/favicon.ico"], maxPaths: 200 }, // tier 0 request log
   notify: { debounceSec: 120, urlEnv: "FR_NOTIFY_URL", tokenEnv: "FR_NOTIFY_TOKEN" },
   health: { windowDays: 7, cooldownDays: 7, minSessions: 20, errorFreeMin: 0.98, crashRateMax: 0.02 },
-  watch: { worker: "", windowMin: 120, baselineHours: 24, minSessions: 10, minErrors: 3, ratio: 2, margin: 0.1, rollback: true },
+  watch: { worker: "", windowMin: 120, baselineHours: 24, minSessions: 10, minErrors: 3, ratio: 2, margin: 0.1, rollback: false, serverErrors: true },
   ops: { path: "/fr/ops", accessTeam: "", accessAud: "" },
   limits: { body: 64 * 1024, report: 1536 * 1024, screenshot: 1024 * 1024, text: 4000, threadEvents: 100 },
 };
@@ -104,7 +104,8 @@ export const CLIENT_KINDS = new Set(["bug", "feature", "feedback", "survey", "cr
 export function needsConsent(cfg, country) {
   if (cfg.privacy.consentEverywhere) return true;
   if (!country) return true; // unknown: be strict
-  return cfg.privacy.consentRegions.includes(String(country).toUpperCase());
+  const cc = String(country).toUpperCase();
+  return cfg.privacy.consentRegions.some((r) => String(r).toUpperCase() === cc);
 }
 
 /**

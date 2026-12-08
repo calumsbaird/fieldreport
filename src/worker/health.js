@@ -35,9 +35,9 @@ export async function fileHealth(env, b, cfg, { rule, label, build = "", numbers
     await b.db.prepare("UPDATE fr_reports SET count = count + 1, updated_at = ?2, doc = json_set(doc, '$.last', json(?3)) WHERE id = ?1").bind(prev.id, at, JSON.stringify(numbers)).run();
     return { id: prev.id, new: false };
   }
-  const id = `health-${fp.slice(0, 20)}`;
+  const id = `health-${crypto.randomUUID()}`;
   await b.db.prepare(
-    "INSERT OR IGNORE INTO fr_reports (id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, thread_hash, shot, shot_key, doc, created_at, updated_at) " +
+    "INSERT INTO fr_reports (id, app, kind, source, build, path, session_id, device_id, country, device, text, fingerprint, count, test, owner, thread_hash, shot, shot_key, doc, created_at, updated_at) " +
     "VALUES (?1, ?2, 'health', 'server', ?3, '', NULL, '', ?4, ?5, ?6, ?7, 1, 0, 0, '', NULL, NULL, ?8, ?9, ?9)",
   ).bind(id, cfg.app, build, country, device, label, fp, JSON.stringify({ scope, rule, numbers, last: numbers }), at).run();
   await notify(env, b, cfg, { app: cfg.app, id, kind: "health", source: "server", reason: `health ${rule}` });
