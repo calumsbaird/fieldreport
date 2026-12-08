@@ -6,7 +6,7 @@ import { notify } from "./notify.js";
 import { healthOnTel } from "./health.js";
 
 const SHOT_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
-const PEOPLE = new Set(["bug", "feature", "feedback", "survey"]);
+const PEOPLE = new Set(["bug", "feature", "feedback", "survey", "edit"]);
 /** A sender's own id for a report (so retries dedupe), unless malformed or in the server's reserved `health-` space. */
 const clientId = (id) => (idOk(id) && !/^health-/i.test(id) ? id : crypto.randomUUID());
 const AGENT_KINDS = new Set(["agent", "bug", "feature", "feedback"]);
@@ -25,9 +25,24 @@ export function visitor(cfg, request) {
   return {
     country: cc, ua, device: deviceClass(ua), consented: consented(request),
     allow: allowed(cfg, cc, consented(request)),
-    owner: cfg.owner.cookie ? cookie(request, cfg.owner.cookie) === "1" : false,
+    owner: false, // set by isOwner (async)
   };
 }
+
+/** The token the owner cookie must carry when a secret is set: SHA-256 of a label and the secret. */
+export const ownerToken = (secret) => sha256Hex(`fieldreport-owner|${secret}`);
+
+/** Whether this request comes from one of the owner's devices: hooks.owner, else the owner cookie (token when a secret is set). */
+export async function isOwner(cfg, request, env, hooks = {}) {
+  if (hooks.owner) { try { return !!(await hooks.owner(request, env)); } catch { return false; } }
+  if (!cfg.owner.cookie) return false;
+  const v = cookie(request, cfg.owner.cookie);
+  if (!v) return false;
+  const secret = env?.[cfg.owner.secretEnv];
+  if (typeof secret === "string" && secret) return safeEqual(v, await ownerToken(secret));
+  return v === "1";
+}
+const visitorOf = async (cfg, request, env, hooks) => { const v = visitor(cfg, request); v.owner = await isOwner(cfg, request, env, hooks); return v; };
 
 // Shallow copy of an object keeping only finite numbers (and null), at most `max` keys with short names.
 function numsOnly(o, max = 20) {
@@ -45,6 +60,19 @@ function viewOf(v, allow) {
   const t = v.target;
   if (allow.reading && t && typeof t === "object") out.target = { tag: str(t.tag, 20), id: str(t.id, 60), cls: str(t.cls, 80), rect: numArr(t.rect, 4), x: num(t.x), y: num(t.y), t: num(t.t) };
   return out;
+}
+
+/** The pages of this visit (visit category): entry, referrer host, and each page with when and how far down. */
+function visitOf(v) {
+  if (!v || typeof v !== "object") return undefined;
+  const pages = Array.isArray(v.pages) ? v.pages.slice(-30).filter((x) => x && typeof x === "object").map((x) => ({ path: str(x.path, 300), s: num(x.s), depth: num(x.depth) })) : [];
+  return { entry: str(v.entry, 300), referrer: str(v.referrer, 100).replace(/[^\w.:-]/g, ""), pages };
+}
+
+/** A suggested edit: the text before and after, the block it sits in and the nearest heading. */
+function editOf(e, max) {
+  if (!e || typeof e !== "object") return undefined;
+  return { before: str(e.before, max), after: str(e.after, max), context: str(e.context, 1500), heading: str(e.heading, 200), anchor: str(e.anchor, 100) };
 }
 
 /**
@@ -72,6 +100,8 @@ export function filterDoc(d, allow, cfg) {
     // plugin context is app state: allowed with `state`. Each plugin's part is capped.
     out.plugins = Object.fromEntries(Object.entries(d.plugins).slice(0, 20).map(([k, v]) => [k.slice(0, 40), JSON.stringify(v ?? null).length <= 4096 ? v : { truncated: true }]));
   }
+  if (allow.visit && d.visit) out.visit = visitOf(d.visit);
+  if (d.kind === "edit" && d.edit) out.edit = editOf(d.edit, cfg?.edits?.maxChars || 2000);
   if (d.cause) out.cause = str(d.cause, 40);
   if (d.stack) out.stack = str(d.stack, 8000);
   if (d.rating !== undefined) out.rating = num(d.rating);
@@ -109,7 +139,7 @@ async function storeReport(b, cfg, { id, app, kind, source, build, path, session
 
 /** POST {base}/report: a report from the page (bug, feature, feedback, survey, crash). */
 async function postReport(request, env, b, cfg, hooks, ctx) {
-  const v = visitor(cfg, request);
+  const v = await visitorOf(cfg, request, env, hooks);
   const r = await readJson(request, cfg.limits.report);
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
@@ -123,6 +153,12 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   }
   const text = str(d.text, cfg.limits.text).trim();
   if (PEOPLE.has(kind) && !text && d.rating == null) return err(400, "text missing");
+  if (kind === "edit") {
+    if (!cfg.edits.enabled) return err(400, "suggested edits are off on this site");
+    const e = d.edit;
+    if (!e || typeof e.before !== "string" || typeof e.after !== "string" || !e.before.trim() || e.before === e.after) return err(400, "edit needs the text before and after");
+    if (e.before.length > cfg.edits.maxChars || e.after.length > cfg.edits.maxChars) return err(413, "edit too long");
+  }
   const id = clientId(d.id);
   const exists = await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1").bind(id).first();
   if (exists) return json({ ok: true, id, dup: true }); // a retried send
@@ -130,6 +166,10 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const fingerprint = kind === "crash" ? await crashFingerprint(build, text, d.stack) : "";
   const threadHash = PEOPLE.has(kind) && keyOk(d.threadKey) ? await sha256Hex(d.threadKey) : "";
   const doc = filterDoc(d, v.allow, cfg);
+  if (hooks.visit) {
+    // the site's own analytics for this visit (G9): any small JSON the hook returns, stored with the report
+    try { const a = await hooks.visit(request, env, { app: cfg.app, kind, path: str(d.path, 300) }); if (a != null) doc.analytics = JSON.stringify(a).length <= 8192 ? a : { truncated: true }; } catch { /* a hook never fails a report */ }
+  }
   const test = isTest(v.ua, d.context?.env?.webdriver);
   const res = await storeReport(b, cfg, {
     id, app: cfg.app, kind, source: "web", build, path: str(d.path, 300), sessionId: idOk(d.sessionId) ? d.sessionId : null,
@@ -146,7 +186,7 @@ async function afterReport(env, b, cfg, hooks, report) {
 
 /** POST {base}/tel: one visit's telemetry doc, upserted by sessionId. Health rules run on it. */
 async function postTel(request, env, b, cfg, hooks, ctx) {
-  const v = visitor(cfg, request);
+  const v = await visitorOf(cfg, request, env, hooks);
   if (!v.allow.telemetry) return json({ ok: true, stored: false });
   const r = await readJson(request, cfg.limits.body);
   if (r.error) return err(r.status, r.error);
@@ -165,6 +205,32 @@ async function postTel(request, env, b, cfg, hooks, ctx) {
   ).bind(d.sessionId, cfg.app, str(d.build, 64), v.allow.device && idOk(d.deviceId) ? d.deviceId : "", v.country, v.device, errors, Math.min(Number(d.crashReports) || 0, 1000),
     test ? 1 : 0, v.owner ? 1 : 0, JSON.stringify(doc), at).run();
   if (!test && !v.owner) await later(ctx, healthOnTel(env, b, cfg, hooks, d, { country: v.country, device: v.device }));
+  return json({ ok: true });
+}
+
+/**
+ * POST {base}/read: reading depth for one page view, as increments since the page's last send (reading category).
+ * { path, first, depth, ms, sections: [{ key, label, ord, ms, reached }] }. Summed into fr_reading; no per-visitor row.
+ */
+async function postRead(request, env, b, cfg, hooks) {
+  const v = await visitorOf(cfg, request, env, hooks);
+  if (!v.allow.reading) return json({ ok: true, stored: false });
+  const r = await readJson(request, 16 * 1024);
+  if (r.error) return err(r.status, r.error);
+  const d = r.doc;
+  if (v.owner || isTest(v.ua, d.webdriver)) return json({ ok: true, stored: false });
+  const path = str(d.path, 300);
+  if (!path.startsWith("/")) return err(400, "path missing");
+  const clampN = (x, hi) => Math.max(0, Math.min(hi, Math.round(Number(x) || 0)));
+  const day = nowIso().slice(0, 10), first = d.first === true ? 1 : 0;
+  const up = "INSERT INTO fr_reading (app, day, path, section, label, ord, views, reached, depth, ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) " +
+    "ON CONFLICT(app, day, path, section) DO UPDATE SET label = ?5, ord = ?6, views = views + ?7, reached = reached + ?8, depth = depth + ?9, ms = ms + ?10";
+  const stmts = [b.db.prepare(up).bind(cfg.app, day, path, "", "", 0, first, 0, clampN(d.depth, 100), clampN(d.ms, 36e5))];
+  for (const x of (Array.isArray(d.sections) ? d.sections : []).slice(0, 60)) {
+    if (!x || typeof x !== "object" || typeof x.key !== "string" || !/^[\w-]{1,60}$/.test(x.key)) continue;
+    stmts.push(b.db.prepare(up).bind(cfg.app, day, path, x.key, str(x.label, 80), clampN(x.ord, 999), first, x.reached ? 1 : 0, 0, clampN(x.ms, 36e5)));
+  }
+  await b.db.batch(stmts);
   return json({ ok: true });
 }
 
@@ -240,14 +306,18 @@ const pathOf = (u) => { try { return new URL(String(u), "https://x").pathname; }
 
 // ---- admin API (Bearer FR_ADMIN_TOKEN, or the ops page's Access login) ----
 const parse = (x) => { try { return JSON.parse(x); } catch { return null; } };
+/** q.app: one app, "all" = every app, else this config's app; q.apps (an array) limits it to those apps. */
 export async function listReports(b, cfg, q = {}) {
   const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 200);
+  const app = q.app === "all" ? "" : q.app || (q.apps ? "" : cfg.app);
+  const apps = Array.isArray(q.apps) && q.apps.length ? q.apps : null;
   const { results } = await b.db.prepare(
     "SELECT r.id, r.app, r.kind, r.source, r.build, r.path, r.country, r.device, r.text, r.count, r.test, r.owner, r.created_at, r.updated_at, (r.shot IS NOT NULL OR r.shot_key IS NOT NULL) AS has_shot, " +
     "(SELECT e.stage FROM fr_events e WHERE e.report_id = r.id AND e.stage != '' AND e.by != 'reporter' ORDER BY e.id DESC LIMIT 1) AS stage, " +
     "(SELECT e.by FROM fr_events e WHERE e.report_id = r.id ORDER BY e.id DESC LIMIT 1) AS last_by " +
-    "FROM fr_reports r WHERE (?1 = '' OR r.app = ?1) AND (?2 = '' OR r.kind = ?2) AND (?3 = '' OR r.source LIKE ?3) AND r.created_at >= ?4 AND (?5 = 1 OR r.test = 0) ORDER BY r.created_at DESC LIMIT ?6",
-  ).bind(q.app === "all" ? "" : q.app || cfg.app, q.kind || "", q.source ? `${q.source}%` : "", q.since || "0", q.tests ? 1 : 0, limit).all();
+    "FROM fr_reports r WHERE (?1 = '' OR r.app = ?1) AND (?2 = '' OR r.kind = ?2) AND (?3 = '' OR r.source LIKE ?3) AND r.created_at >= ?4 AND (?5 = 1 OR r.test = 0)" +
+    (apps ? ` AND r.app IN (${apps.map((_, i) => `?${i + 7}`).join(",")})` : "") + " ORDER BY r.created_at DESC LIMIT ?6",
+  ).bind(app, q.kind || "", q.source ? `${q.source}%` : "", q.since || "0", q.tests ? 1 : 0, limit, ...(apps || [])).all();
   return (results || []).map((r) => ({ ...r, has_shot: !!r.has_shot, stage: STAGES.includes(r.stage) ? r.stage : "received", test: !!r.test, owner: !!r.owner }));
 }
 export async function getReport(b, id) {
@@ -289,7 +359,7 @@ export async function apiRoute(request, env, ctx, b, cfg, hooks, sub, url, isAdm
   if (sub.startsWith("admin/")) return (await isAdmin()) ? admin(request, env, b, cfg, sub.slice(6), url) : err(401, "unauthorised");
   if (sub === "agent/report") return m === "POST" ? agentReport(request, env, b, cfg, hooks, ctx) : err(405, "method not allowed");
   const th = /^reports\/([\w-]{4,64})\/thread$/.exec(sub);
-  const writes = { report: postReport, tel: postTel };
+  const writes = { report: postReport, tel: postTel, read: postRead };
   if (writes[sub] || th || sub === "my-data") {
     if (m !== "POST" && !(th && m === "GET")) return err(405, "method not allowed");
     if (m === "POST" && !sameOrigin(request, url)) return err(403, "cross-origin request refused");

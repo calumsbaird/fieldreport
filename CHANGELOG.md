@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-08)
+Everything new is off by default: upgrading changes nothing until a site turns it on. Apply migration `0002_reading.sql`.
+- **Suggested edits** (`edits.enabled`): readers select text, tap "Suggest edit", change it and send. A report of kind `edit` with the text before and after, the paragraph and the nearest heading; same thread and inbox. Ops shows a word diff.
+- **The visit** (`collect.visit`): the pages opened in this tab, how far down each, the entry page and referrer host, sent only with a report.
+- **Reading depth** (the `reading` category, consent where required): seconds per section and the furthest point, summed per page, section and day in `fr_reading`. No per-visitor rows. Ops page `/reading`.
+- **Analytics hook** `hooks.visit(request, env, info)`: the site's own analytics for this visit, stored with each report.
+- **Owner check**: `hooks.owner(request, env)`, or a signed owner cookie (`FR_OWNER_SECRET`) that the ops page sets from "This browser", optionally on a parent domain (`owner.domain`).
+- **One inbox for many sites**: `ops.apps` = `"self"` (default), `"*"` or a list; app filter on every ops page and an every-site overview on Stats. `ops.path: "/"` serves ops at the root of an ops-only Worker.
 - Mission (draft): goals G8 (suggested edits) and G9 (the visit behind every report: analytics hook, reading depth); O4.3 one inbox across sites; analytics moves from a non-goal to a join.
 - Project site in `site/` (not part of the package).
 

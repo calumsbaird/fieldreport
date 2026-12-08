@@ -17,20 +17,21 @@ export const CATEGORIES = {
   state:      { label: "App state", desc: "A small snapshot the site chooses (for example the current view), attached to reports.", basis: "legitimate interest", consent: false },
   perf:       { label: "Performance detail", desc: "Time spent per part of the app (for example rendering or physics) and GPU timing.", basis: "consent", consent: true },
   reading:    { label: "Reading and clicks", desc: "How long each section is on screen and where clicks land, summed per page per day.", basis: "consent", consent: true },
+  visit:      { label: "Pages in this visit", desc: "The pages you opened in this tab before sending a report, how far down each you got, and the site you came from. Sent only with a report you send.", basis: "consent (you send it)", consent: false },
 };
 
 /** Presets: which categories are on. A category set to false is never accepted by the Worker. */
 export const PRESETS = {
   minimal: {
-    collect: { requests: true, reports: true, crashes: true, screenshot: "ask", telemetry: false, device: false, state: false, perf: false, reading: false },
+    collect: { requests: true, reports: true, crashes: true, screenshot: "ask", telemetry: false, device: false, state: false, perf: false, reading: false, visit: false },
     retentionDays: { reports: 180, sessions: 30, requests: 30, screenshots: 30 },
   },
   standard: {
-    collect: { requests: true, reports: true, crashes: true, screenshot: "ask", telemetry: true, device: true, state: true, perf: false, reading: false },
+    collect: { requests: true, reports: true, crashes: true, screenshot: "ask", telemetry: true, device: true, state: true, perf: false, reading: false, visit: false },
     retentionDays: { reports: 365, sessions: 90, requests: 90, screenshots: 90 },
   },
   max: {
-    collect: { requests: true, reports: true, crashes: true, screenshot: "auto", telemetry: true, device: true, state: true, perf: true, reading: true },
+    collect: { requests: true, reports: true, crashes: true, screenshot: "auto", telemetry: true, device: true, state: true, perf: true, reading: true, visit: false },
     retentionDays: { reports: 730, sessions: 180, requests: 180, screenshots: 180 },
   },
 };
@@ -62,12 +63,22 @@ export const DEFAULTS = {
     title: "Send feedback",
     accent: "",             // CSS colour; "" = the theme's
   },
-  owner: { cookie: "" },    // a cookie name (value 1) that marks the owner's devices; "" = off
+  // The owner's own devices: left out of counts, health rules and reading. cookie = its name ("" = off). With the secret
+  // (env[secretEnv]) set, the value must be the token the ops page sets ("Mark this browser"), so it can't be forged;
+  // without it, value 1 counts. domain = cookie domain (".example.com" shares it with subdomains). hooks.owner overrides all.
+  owner: { cookie: "", domain: "", secretEnv: "FR_OWNER_SECRET" },
   requests: { sample: 1, skip: ["/fr/", "/favicon.ico"], maxPaths: 200 }, // tier 0 request log
   notify: { debounceSec: 120, urlEnv: "FR_NOTIFY_URL", tokenEnv: "FR_NOTIFY_TOKEN" },
   health: { windowDays: 7, cooldownDays: 7, minSessions: 20, errorFreeMin: 0.98, crashRateMax: 0.02 },
   watch: { worker: "", windowMin: 120, baselineHours: 24, minSessions: 10, minErrors: 3, ratio: 2, margin: 0.1, rollback: false, serverErrors: true },
-  ops: { path: "/fr/ops", accessTeam: "", accessAud: "" },
+  // path "/" serves ops at the root (an ops-only Worker). apps: "self" = this app's rows only, "*" = every app in the
+  // database, or a list of app names: one inbox for many sites.
+  ops: { path: "/fr/ops", accessTeam: "", accessAud: "", apps: "self" },
+  // Suggested edits: readers select text, change it and send it as a report of kind "edit". Off by default.
+  edits: { enabled: false, selector: "main, article", maxChars: 2000 },
+  // Reading depth (the reading category): time each section is on screen and how far down readers get, summed per
+  // page, section and day. Sections start at the headings matching `sections` inside the first `root` found.
+  reading: { root: "main, article", sections: "h2, h3" },
   limits: { body: 64 * 1024, report: 1536 * 1024, screenshot: 1024 * 1024, text: 4000, threadEvents: 100 },
 };
 
@@ -91,14 +102,18 @@ export function defineConfig(c = {}) {
   for (const k of Object.keys(cfg.collect)) if (!CATEGORIES[k]) throw new Error(`fieldreport: unknown collect category ${k}`);
   if (!/^\/[\w-]+$/.test(cfg.base)) throw new Error(`fieldreport: base must look like "/fr" (got ${cfg.base})`);
   if (!["bottom-right", "bottom-left", "top-right", "top-left"].includes(cfg.ui.position)) throw new Error("fieldreport: bad ui.position");
-  cfg.ui.kinds = cfg.ui.kinds.filter((k) => KINDS.includes(k));
+  cfg.ui.kinds = cfg.ui.kinds.filter((k) => UI_KINDS.includes(k));
+  const apps = cfg.ops.apps;
+  if (!(apps === "self" || apps === "*" || (Array.isArray(apps) && apps.every((a) => APP_RE.test(a))))) throw new Error('fieldreport: ops.apps must be "self", "*" or a list of app names');
+  if (cfg.ops.path && !/^\/([\w-]+(\/[\w-]+)*)?$/.test(cfg.ops.path)) throw new Error('fieldreport: ops.path must look like "/fr/ops" or "/"');
   if (!cfg.ui.kinds.length) cfg.ui.kinds = ["bug"];
   return Object.freeze(cfg);
 }
 
 /** Report kinds. People send bug | feature | feedback | survey; the client sends crash; servers file health; agents send agent. */
-export const KINDS = ["bug", "feature", "feedback", "survey", "crash", "health", "agent"];
-export const CLIENT_KINDS = new Set(["bug", "feature", "feedback", "survey", "crash"]);
+export const KINDS = ["bug", "feature", "feedback", "survey", "edit", "crash", "health", "agent"];
+export const CLIENT_KINDS = new Set(["bug", "feature", "feedback", "survey", "edit", "crash"]);
+export const UI_KINDS = ["bug", "feature", "feedback", "survey"];
 
 /** True when this visitor must opt in to `consent: true` categories. country = request.cf.country (may be ""). */
 export function needsConsent(cfg, country) {
@@ -137,5 +152,7 @@ export function clientConfig(cfg, { country = "", consented = null, build = "" }
     privacyPage: cfg.privacy.page || "",
     ui: cfg.ui,
     limits: { text: cfg.limits.text, screenshot: cfg.limits.screenshot },
+    edits: cfg.edits.enabled ? { selector: cfg.edits.selector, maxChars: cfg.edits.maxChars } : null,
+    reading: cfg.reading,
   };
 }

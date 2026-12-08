@@ -1,0 +1,10 @@
+{
+  // The all-sites ops inbox (ops/worker.js), behind Cloudflare Access.
+  // Deploy from site/ops/: npx wrangler deploy
+  "name": "fieldreport-ops",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [{ "binding": "FR_DB", "database_name": "fieldreport", "database_id": "8168994f-4ea6-4f8b-aad9-1baefc15de8a" }]
+}

@@ -10,7 +10,8 @@ export function d1(file = ":memory:") {
     all: async () => ({ results: db.prepare(sql).all(...a).map((r) => ({ ...r })) }),
     first: async () => { const r = db.prepare(sql).get(...a); return r ? { ...r } : null; },
   });
-  const api = { prepare: (sql) => stmt(sql, []), exec: (sql) => db.exec(sql), raw: db };
+  const api = { prepare: (sql) => stmt(sql, []), exec: (sql) => db.exec(sql), raw: db,
+    batch: async (list) => { db.exec("BEGIN"); try { const out = []; for (const s of list) out.push(await s.run()); db.exec("COMMIT"); return out; } catch (e) { db.exec("ROLLBACK"); throw e; } } };
   for (const f of fs.readdirSync(new URL("../migrations/", import.meta.url)).sort()) db.exec(fs.readFileSync(new URL(`../migrations/${f}`, import.meta.url), "utf8"));
   return api;
 }
