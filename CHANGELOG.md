@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Mission (draft): goals G8 (suggested edits) and G9 (the visit behind every report: analytics hook, reading depth); O4.3 one inbox across sites; analytics moves from a non-goal to a join.
+- Project site in `site/` (not part of the package).
+
 ## 0.1.0 (2026-12-08)
 First version, extracted and generalised from the feedback kit of the generative-game sites.
 - Config with presets (minimal, standard, max), per-category consent by region, generated privacy page and consent banner.

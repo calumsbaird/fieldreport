@@ -1,0 +1,11 @@
+{
+  "name": "fieldreport-site",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "marked": "^14.1.4"
+  },
+  "private": true,
+  "type": "module"
+}
