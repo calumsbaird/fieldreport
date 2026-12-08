@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>fieldreport example</title>
+  <style>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px}button{font:inherit}</style>
+</head>
+<body>
+  <h1>fieldreport example</h1>
+  <p>The feedback button is in the corner. <a href="/privacy">Privacy</a></p>
+  <p><button id="boom" type="button">Throw an error</button> <button id="slow" type="button">Time a span</button></p>
+  <canvas id="c" width="400" height="200" style="width:100%;max-width:400px;border:1px solid #ccc"></canvas>
+  <script type="module">
+    import { init } from "/fr/client.js";
+    const fr = init({ getState: () => ({ page: location.pathname }) });
+    const g = document.getElementById("c").getContext("2d");
+    g.fillStyle = "#4a7"; g.fillRect(20, 20, 160, 100); g.fillStyle = "#222"; g.font = "20px sans-serif"; g.fillText("canvas", 200, 80);
+    document.getElementById("boom").onclick = () => { setTimeout(() => { throw new Error("example error"); }); };
+    document.getElementById("slow").onclick = () => fr.span("work", () => { const t = performance.now(); while (performance.now() - t < 20); });
+    window.fr = fr;
+  </script>
+</body>
+</html>

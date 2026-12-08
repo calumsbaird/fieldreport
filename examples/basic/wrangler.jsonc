@@ -1,0 +1,11 @@
+{
+  "name": "fieldreport-example",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true },
+  "d1_databases": [{ "binding": "FR_DB", "database_name": "fieldreport", "database_id": "<your database id>", "migrations_dir": "../../migrations" }],
+  // optional: screenshots in R2 instead of D1
+  // "r2_buckets": [{ "binding": "FR_BUCKET", "bucket_name": "fieldreport" }],
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  "triggers": { "crons": ["*/5 * * * *"] }
+}
