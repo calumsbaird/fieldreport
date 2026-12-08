@@ -1,0 +1,25 @@
+{
+  "name": "fieldreport",
+  "version": "0.1.0",
+  "description": "Bug reports, feedback, crash and performance telemetry, monitoring and rollback for Cloudflare Worker sites. Zero dependencies.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "node": ">=22" },
+  "exports": {
+    ".": "./src/worker/index.js",
+    "./worker": "./src/worker/index.js",
+    "./config": "./src/config.js",
+    "./client": "./src/client/index.js",
+    "./watch": "./src/worker/watch.js",
+    "./rollout": "./bin/rollout.mjs"
+  },
+  "bin": { "fieldreport": "./bin/fieldreport.mjs" },
+  "files": ["src", "bin", "migrations", "README.md", "MISSION.md", "CHANGELOG.md"],
+  "scripts": {
+    "build": "node bin/build-client.mjs",
+    "test": "node --no-warnings --test test/*.test.js",
+    "test:e2e": "node --no-warnings test/e2e.mjs",
+    "dev": "node --no-warnings test/devserver.mjs"
+  }
+}
