@@ -58,7 +58,26 @@ Switzerland until they accept the banner (`privacy.consentRegions`, or `consentE
 this whatever the client sends. Region comes from `request.cf.country` and is a hint, not proof. The generated policy page
 is a template, not legal advice.
 
-Look: `ui: { position, theme: "auto"|"light"|"dark", icon: "beetle"|"bubble"|"<svg…>", label, kinds, shortcut, accent, button }`.
+**One box.** `ui: { kinds: ["feedback"] }` drops the kind picker: the reader writes anything (a bug, an idea, both) in one
+box, and it's stored as a raw report. Splitting a report into work items is triage's job (the owner or an agent), not
+the reader's. `ui.prompt` sets the box's placeholder.
+
+**Details, per category.** Each detail that can ride on a report (`screenshot`, `visit`, `state`, `device`, `telemetry`,
+`perf`) takes a send mode in `collect`:
+
+| Mode | Sent |
+|---|---|
+| `true` / `"always"` | with every report, and in the background where the category has a background form (telemetry per visit, the device id) |
+| `"report"` | with every report the reader sends; nothing in the background |
+| `"on"` / `"off"` | a box in the dialog, ticked or not by default (`"ask"` = `"off"`) |
+| `false` | never |
+
+For `screenshot`, `true` is a box (unticked), `"auto"` also attaches one to crash reports, and `"report"` attaches one to
+every report. With `ui.offerDetails: true`, a detail that is off for a visitor only because their region needs consent is
+offered as an unticked box: ticking it consents for that one report, and nothing is collected in the background. The
+server applies the same rule (`reportAllow` in `src/config.js`) whatever the client sends.
+
+Look: `ui: { position, theme: "auto"|"light"|"dark", icon: "beetle"|"bubble"|"<svg…>", label, kinds, prompt, offerDetails, shortcut, accent, button }`.
 Everything is styled through CSS variables on `.fr-root` (`--fr-bg`, `--fr-fg`, `--fr-accent`, `--fr-radius`, `--fr-font`, …),
 so a site can restyle it with a few lines of CSS. `button: false` hides the launcher; call `fr.open()` from your own UI.
 

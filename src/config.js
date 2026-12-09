@@ -20,6 +20,23 @@ export const CATEGORIES = {
   visit:      { label: "Pages in this visit", desc: "The pages you opened in this tab before sending a report, how far down each you got, and the site you came from. Sent only with a report you send.", basis: "consent (you send it)", consent: false },
 };
 
+/**
+ * Details: the categories that can ride on a report the reader sends, and how each one is sent (collect.<category>):
+ *   true | "always"  sent with every report, and collected in the background where the category has a background form
+ *                    (telemetry per visit, the device id). For screenshot, true is a box the reader ticks ("off").
+ *   "report"         sent with every report the reader sends; nothing in the background
+ *   "on" | "off"     a box in the dialog, ticked or not by default ("ask" = "off")
+ *   false            never
+ * screenshot also takes "auto": a box, and attached to crash reports too. With ui.offerDetails, a detail that is off for
+ * a visitor only because their region needs consent is offered as an unticked box: ticking it is consent for that report.
+ */
+export const DETAILS = ["screenshot", "visit", "state", "device", "telemetry", "perf"];
+const DETAIL_MODES = [false, true, "always", "report", "on", "off", "ask"];
+/** A box the reader ticks. */
+export const optional = (m) => m === "on" || m === "off" || m === "ask";
+/** Collected without a report (telemetry per visit, a device id kept in the browser). */
+export const background = (m) => m === true || m === "always" || m === "auto";
+
 /** Presets: which categories are on. A category set to false is never accepted by the Worker. */
 export const PRESETS = {
   minimal: {
@@ -61,6 +78,8 @@ export const DEFAULTS = {
     kinds: ["bug", "feature", "feedback"],
     shortcut: "alt+shift+f",// opens the dialog; "" = none. Ignored while typing in a field
     title: "Send feedback",
+    prompt: "",             // the text box's placeholder; "" = one per kind (with one kind, "feedback": anything at all)
+    offerDetails: false,    // true = details off only because of the visitor's region are offered as unticked boxes
     accent: "",             // CSS colour; "" = the theme's
   },
   // The owner's own devices: left out of counts, health rules and reading. cookie = its name ("" = off). With the secret
@@ -104,6 +123,10 @@ export function defineConfig(c = {}) {
   const cfg = merge(merge(DEFAULTS, PRESETS[preset]), c);
   cfg.preset = preset;
   for (const k of Object.keys(cfg.collect)) if (!CATEGORIES[k]) throw new Error(`fieldreport: unknown collect category ${k}`);
+  for (const [k, m] of Object.entries(cfg.collect)) {
+    const ok = DETAILS.includes(k) ? DETAIL_MODES.includes(m) || (k === "screenshot" && m === "auto") : typeof m === "boolean";
+    if (!ok) throw new Error(`fieldreport: collect.${k} can't be ${JSON.stringify(m)} (${DETAILS.includes(k) ? 'false, true, "always", "report", "on", "off"' : "true or false"})`);
+  }
   if (!/^\/[\w-]+$/.test(cfg.base)) throw new Error(`fieldreport: base must look like "/fr" (got ${cfg.base})`);
   if (!["bottom-right", "bottom-left", "top-right", "top-left"].includes(cfg.ui.position)) throw new Error("fieldreport: bad ui.position");
   cfg.ui.kinds = cfg.ui.kinds.filter((k) => UI_KINDS.includes(k));
@@ -111,6 +134,7 @@ export function defineConfig(c = {}) {
   if (!(apps === "self" || apps === "*" || (Array.isArray(apps) && apps.every((a) => APP_RE.test(a))))) throw new Error('fieldreport: ops.apps must be "self", "*" or a list of app names');
   if (cfg.ops.path && !/^\/([\w-]+(\/[\w-]+)*)?$/.test(cfg.ops.path)) throw new Error('fieldreport: ops.path must look like "/fr/ops" or "/"');
   if (!cfg.ui.kinds.length) cfg.ui.kinds = ["bug"];
+  for (const k of DETAILS) if (cfg.collect[k] === "always") cfg.collect[k] = true;
   return Object.freeze(cfg);
 }
 
@@ -128,7 +152,7 @@ export function needsConsent(cfg, country) {
 }
 
 /**
- * What may be collected from this visitor now: { category: false | true | "ask" | "auto" }.
+ * What may be collected from this visitor now: { category: false | true | "report" | "on" | "off" | "ask" | "auto" }.
  * consented = the categories the visitor accepted (from the fr_consent cookie), or null when they have not decided.
  */
 export function allowed(cfg, country, consented) {
@@ -137,6 +161,28 @@ export function allowed(cfg, country, consented) {
   for (const [k, v] of Object.entries(cfg.collect)) {
     if (!v) { out[k] = false; continue; }
     out[k] = ask && CATEGORIES[k].consent && !(consented && consented.includes(k)) ? false : v;
+  }
+  return out;
+}
+
+/** Details this visitor may add to a report by ticking a box, though their region's consent rule turns them off (ui.offerDetails). */
+export function optIns(cfg, country, consented) {
+  if (!cfg.ui.offerDetails || !needsConsent(cfg, country)) return [];
+  return DETAILS.filter((k) => cfg.collect[k] && CATEGORIES[k].consent && !(consented && consented.includes(k)));
+}
+
+/**
+ * What one report may carry. allow = allowed() for this visitor, optIn = optIns(), picked = the details the reader ticked,
+ * people = a report a person sent (a crash carries only what is collected in the background).
+ */
+export function reportAllow(allow, optIn, picked, people) {
+  const out = { ...allow };
+  for (const k of DETAILS) {
+    let m = allow[k];
+    if (!people) { out[k] = k === "screenshot" ? m : background(m); continue; }
+    if (!m && optIn.includes(k)) m = "off";
+    if (k === "screenshot") { out[k] = m; continue; } // a screenshot travels only when ticked (or "report"): its presence is the tick
+    out[k] = optional(m) ? picked.includes(k) : !!m;
   }
   return out;
 }
@@ -152,6 +198,7 @@ export function clientConfig(cfg, { country = "", consented = null, build = "" }
   return {
     v: 1, app: cfg.app, base: cfg.base, build,
     allow: allowed(cfg, country, consented),
+    optIn: optIns(cfg, country, consented),
     consent: { ask: consentAsk(cfg, country), decided: consented !== null, accepted: consented || [], labels: Object.fromEntries(Object.entries(CATEGORIES).map(([k, c]) => [k, c.label])) },
     privacyPage: cfg.privacy.page || "",
     ui: cfg.ui,

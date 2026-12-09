@@ -82,7 +82,8 @@ Measure: time from deciding to add it to the first real report.
 Status: shipped
 Measure: share of reports triaged without asking the reader a question.
 - Build, page, device and recent errors attached automatically
-- Two taps to send, with an optional screenshot or copy of the page
+- One box for anything: the reader never sorts their report into a type
+- Each detail sent always, with every report, by a box ticked or not, or never, as the site and the law allow
 
 ### G3. Every report closes the loop
 Status: shipped
