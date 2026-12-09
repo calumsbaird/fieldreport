@@ -114,10 +114,16 @@ export function init(o = {}) {
   const cfgP = (o.config ? Promise.resolve(o.config) : fetch(`${base}/config.json`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null))
     .then((c) => { cfg = c || { allow: {}, consent: { ask: [] }, ui: {}, limits: { text: 4000, screenshot: 1e6 } }; return cfg; });
   const allow = (k) => !!cfg?.allow?.[k];
+  // details (config DETAILS): mode per category; bg = collected without a report; may = can ride on a report at all
+  const mode = (k) => cfg?.allow?.[k] ?? false;
+  const bg = (k) => [true, "always", "auto"].includes(mode(k)) && k !== "screenshot";
+  const may = (k) => allow(k) || !!cfg?.optIn?.includes(k);
+  const ticks = (k) => ["on", "off", "ask"].includes(mode(k)) || (!allow(k) && may(k)); // a box the reader ticks
+  const rides = (k, picked) => (ticks(k) ? picked.includes(k) : allow(k)); // goes with this report
   const ui = () => ({ button: true, position: "bottom-right", theme: "auto", icon: "beetle", label: "", kinds: ["bug"], shortcut: "", title: "Send feedback", accent: "", ...(cfg?.ui || {}), ...(o.ui || {}) });
   const build = () => clip(o.build || cfg?.build || "", 64);
-  const deviceId = () => {
-    if (!allow("device")) return "";
+  const deviceId = (forReport = false) => {
+    if (!(forReport ? may("device") : bg("device"))) return "";
     const v = store.get("fr.dev");
     if (v && typeof v.id === "string" && /^[\w-]{16,64}$/.test(v.id)) return v.id;
     const b = new Uint8Array(12); crypto.getRandomValues(b);
@@ -159,12 +165,12 @@ export function init(o = {}) {
       env: { webdriver: !!navigator.webdriver, lang: navigator.language, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light" },
       fps: { ...rec.fps, lowS: Math.round(rec.fps.lowS) }, memory: { ...rec.memory }, longTasks: { ...rec.longTasks }, vitals: { ...rec.vitals },
     };
-    if (allow("perf")) c.spans = Object.fromEntries([...spans].map(([k, v]) => [k, quantiles(v)]));
+    if (may("perf")) c.spans = Object.fromEntries([...spans].map(([k, v]) => [k, quantiles(v)]));
     return c;
   }
-  const state = () => (allow("state") ? safe(() => o.getState?.() ?? null, null) : undefined);
+  const state = () => (may("state") ? safe(() => o.getState?.() ?? null, null) : undefined);
   const pluginContext = () => {
-    if (!allow("state")) return undefined;
+    if (!may("state")) return undefined;
     const out = {};
     for (const p of plugins) if (p.context) out[p.name] = safe(() => p.context(), null);
     return Object.keys(out).length ? out : undefined;
@@ -178,7 +184,7 @@ export function init(o = {}) {
     try { const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: body.length < 60000 }); return r.ok ? await r.json().catch(() => ({ ok: true })) : false; } catch { return false; }
   }
   function telDoc() { return { v: VERSION, sessionId, deviceId: deviceId(), build: build(), path: location.pathname, stages: rec.stages, visibleS: Math.round(rec.visibleS), errorCount: rec.errorCount, crashReports: rec.crashes, context: context() }; }
-  async function flushTel(beacon) { await cfgP; if (allow("telemetry")) return send("/tel", telDoc(), beacon); return false; }
+  async function flushTel(beacon) { await cfgP; if (bg("telemetry")) return send("/tel", telDoc(), beacon); return false; }
 
   // ---- frames, stalls, vitals ----
   let lastFrame = 0, lastHiddenAt = -1, lowRun = 0;
@@ -212,7 +218,7 @@ export function init(o = {}) {
     for (const p of plugins) safe(() => p.onCrash?.(cause, message), null);
     await cfgP;
     if (!allow("crashes")) return false;
-    const doc = { id: rid(), kind: "crash", cause, text: clip(`[${cause}] ${message}`, 4000), stack: clip(stack, 8000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: state(), plugins: pluginContext(), context: { ...context(), ...extra } };
+    const doc = { id: rid(), kind: "crash", cause, text: clip(`[${cause}] ${message}`, 4000), stack: clip(stack, 8000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: bg("state") ? state() : undefined, plugins: bg("state") ? pluginContext() : undefined, context: { ...context(), ...extra } };
     if (cfg.allow.screenshot === "auto") doc.screenshot = await takeShot().catch(() => null);
     return send("/report", doc, !doc.screenshot);
   }
@@ -353,6 +359,7 @@ export function init(o = {}) {
 .fr-acts{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}.fr-acts button{min-height:38px;padding:0 16px;border-radius:10px;border:1px solid var(--fr-line);background:transparent;color:inherit;font:600 13px/1 var(--fr-font);cursor:pointer}
 .fr-acts .fr-send{background:var(--fr-accent);border-color:var(--fr-accent);color:var(--fr-on-accent)}.fr-acts button:disabled{opacity:.5;cursor:default}
 .fr-msg{margin-top:8px;font-size:12px;color:var(--fr-sub);min-height:1em}.fr-sub{color:var(--fr-sub);font-size:12px}.fr-sub a{color:inherit}
+.fr-details{display:grid;gap:6px;margin-top:8px;font-size:13px;color:var(--fr-sub)}.fr-details label{display:flex;gap:6px;align-items:center;cursor:pointer}.fr-details input{width:16px;height:16px;accent-color:var(--fr-accent)}.fr-shot[hidden]{display:none}
 details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-what summary{cursor:pointer}
 .fr-th-h{margin:16px 0 4px;font:600 12px/1 var(--fr-font);color:var(--fr-sub)}.fr-th{border-top:1px solid var(--fr-line);padding:7px 0;font-size:13px}
 .fr-th summary{display:flex;gap:8px;align-items:center;cursor:pointer;list-style:none}.fr-th summary::-webkit-details-marker{display:none}
@@ -442,21 +449,30 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       const seg = el("div", "fr-kinds"); seg.setAttribute("role", "group");
       for (const k of u.kinds) {
         const b = el("button", "", KIND_LABEL[k] || k); b.type = "button"; b.dataset.kind = k; b.setAttribute("aria-pressed", String(k === cur));
-        b.addEventListener("click", () => { cur = k; seg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); ta.placeholder = KIND_PROMPT[k] || ""; });
+        b.addEventListener("click", () => { cur = k; seg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); ta.placeholder = prompt(); });
         seg.appendChild(b);
       }
       dlg.appendChild(seg);
     }
-    ta.placeholder = KIND_PROMPT[cur] || ""; dlg.appendChild(ta);
+    const prompt = () => u.prompt || (u.kinds.length === 1 && cur === "feedback" ? "What's on your mind? A problem, an idea, anything." : KIND_PROMPT[cur] || "");
+    ta.placeholder = prompt(); dlg.appendChild(ta);
+    // the screenshot: a box unless the site sends it with every report ("report")
     const row = el("div", "fr-row"), lab = el("label"), cb = el("input"), img = el("img", "fr-shot");
-    cb.type = "checkbox"; cb.className = "fr-attach"; cb.checked = false; cb.disabled = true; lab.append(cb, document.createTextNode(" Attach screenshot")); row.appendChild(lab);
+    const shotAlways = mode("screenshot") === "report";
+    cb.type = "checkbox"; cb.className = "fr-attach"; cb.checked = shotAlways || mode("screenshot") === "on"; cb.disabled = true; lab.append(cb, document.createTextNode(" Attach screenshot")); row.appendChild(lab);
     img.hidden = true; img.alt = "";
-    if (allow("screenshot")) { dlg.append(row, img); }
+    if (allow("screenshot")) { if (shotAlways) row.hidden = true; dlg.append(row, img); }
+    // the other details the reader chooses (collect.<k> "on" / "off", or offered where consent turns them off)
+    const DETAIL_TEXT = { visit: "the pages you opened in this tab", state: "the app's current state", telemetry: "performance numbers for this visit", perf: "time per part of the app", device: "a random id for this browser" };
+    const boxes = Object.keys(DETAIL_TEXT).filter((k) => may(k) && ticks(k)).map((k) => {
+      const l = el("label", "fr-detail"), c = el("input"); c.type = "checkbox"; c.dataset.detail = k; c.checked = mode(k) === "on";
+      l.append(c, document.createTextNode(" Include " + DETAIL_TEXT[k])); return l;
+    });
+    if (boxes.length) { const box = el("div", "fr-details"); box.append(...boxes); dlg.appendChild(box); }
     const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
-    const sent = ["your text", "the page and build", "browser type and screen size", "recent errors and performance numbers"];
-    if (allow("visit")) sent.push("the pages you opened in this tab");
-    if (allow("state")) sent.push("the app's current state");
-    if (allow("device")) sent.push("a random id for this browser");
+    const sent = ["your text", "the page and build", "browser type and screen size", "recent errors"];
+    for (const k of Object.keys(DETAIL_TEXT)) if (allow(k) && !ticks(k)) sent.push(DETAIL_TEXT[k]);
+    if (shotAlways) sent.push("a screenshot");
     what.appendChild(el("div", "", sent.join(", ") + "."));
     if (cfg.privacyPage) { const a = el("a", "", "Privacy"); a.href = cfg.privacyPage; a.target = "_blank"; a.rel = "noopener"; const p = el("div", "fr-sub"); p.append(a); what.appendChild(p); }
     dlg.appendChild(what);
@@ -483,7 +499,9 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       const text = ta.value.trim();
       if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
-      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "" });
+      const details = [...dlg.querySelectorAll("input[data-detail]")].filter((c) => c.checked).map((c) => c.dataset.detail);
+      if (cb.checked && (shot || snap) && ticks("screenshot")) details.push("screenshot");
+      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "", details });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(close, 900); }
       else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
     });
@@ -493,12 +511,17 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
   }
 
   /** Sends a report; resolves the server's answer ({ok, id}) or false. */
-  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "" } = {}) {
+  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "", details = [] } = {}) {
     await cfgP;
-    const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: state(), plugins: pluginContext(), context: { ...context(), ...(extra || {}) } };
+    details = (Array.isArray(details) ? details : []).filter((k) => may(k));
+    const ctx = { ...context(), ...(extra || {}) };
+    if (!rides("perf", details)) delete ctx.spans;
+    const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: rides("device", details) ? deviceId(true) : "", path: location.pathname, context: ctx };
+    if (rides("state", details)) { doc.state = state(); doc.plugins = pluginContext(); }
+    if (details.length) doc.details = details;
     if (rating != null) doc.rating = rating;
     if (question) doc.question = clip(question, 300);
-    if (allow("visit")) doc.visit = visitTrail(true);
+    if (rides("visit", details)) doc.visit = visitTrail(allow("visit"));
     if ((kind === "edit" || kind === "comment") && edit) doc.edit = edit;
     if (screenshot && allow("screenshot")) doc.screenshot = screenshot;
     if (snapshot && allow("screenshot") && cfg.snapshot) doc.snapshot = snapshot;

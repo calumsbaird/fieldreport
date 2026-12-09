@@ -1,5 +1,5 @@
 // The /fr/* routes: reports, telemetry, threads, the visitor's own data, agent reports and the admin API.
-import { allowed, CLIENT_KINDS } from "../config.js";
+import { allowed, optIns, reportAllow, background, DETAILS, CLIENT_KINDS } from "../config.js";
 import { json, err, str, num, idOk, keyOk, nowIso, sameOrigin, readJson, sha256Hex, safeEqual, bearer, cookie, later, deviceClass, isTest, country, shortHash } from "./http.js";
 import { putShot, putSnapshot, getShot, thread, addEvent, STAGES, deleteShots } from "./store.js";
 import { notify } from "./notify.js";
@@ -25,6 +25,7 @@ export function visitor(cfg, request) {
   return {
     country: cc, ua, device: deviceClass(ua), consented: consented(request),
     allow: allowed(cfg, cc, consented(request)),
+    optIn: optIns(cfg, cc, consented(request)),
     owner: false, // set by isOwner (async)
   };
 }
@@ -146,15 +147,18 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const d = r.doc;
   const kind = CLIENT_KINDS.has(d.kind) ? d.kind : "bug";
   if (kind === "crash" ? !v.allow.crashes : !v.allow.reports) return json({ ok: true, stored: false, reason: "not collected by this site's policy" });
+  // what this report may carry: the site's mode per detail, and the boxes the reader ticked
+  const picked = Array.isArray(d.details) ? d.details.filter((k) => DETAILS.includes(k)) : [];
+  const allow = reportAllow(v.allow, v.optIn, picked, PEOPLE.has(kind));
   let shotUrl = null;
-  if (d.screenshot != null && (kind === "crash" ? v.allow.screenshot === "auto" : v.allow.screenshot)) {
+  if (d.screenshot != null && (kind === "crash" ? allow.screenshot === "auto" : allow.screenshot)) {
     if (typeof d.screenshot !== "string" || !SHOT_RE.test(d.screenshot)) return err(400, "screenshot must be an image data URL");
     if (d.screenshot.length > cfg.limits.screenshot) return err(413, "screenshot too large");
     shotUrl = d.screenshot;
   }
   // a copy of the page (config.snapshot): same consent as a screenshot, people's reports only, R2 only
   let snapshot = null;
-  if (d.snapshot != null && cfg.snapshot.enabled && PEOPLE.has(kind) && v.allow.screenshot && b.bucket) {
+  if (d.snapshot != null && cfg.snapshot.enabled && PEOPLE.has(kind) && allow.screenshot && b.bucket) {
     if (typeof d.snapshot !== "string" || !/^<!doctype html>/i.test(d.snapshot)) return err(400, "snapshot must be an HTML document");
     if (d.snapshot.length > cfg.snapshot.maxBytes) return err(413, "snapshot too large");
     snapshot = d.snapshot;
@@ -181,7 +185,8 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const build = str(d.build, 64);
   const fingerprint = kind === "crash" ? await crashFingerprint(build, text, d.stack) : "";
   const threadHash = PEOPLE.has(kind) && keyOk(d.threadKey) ? await sha256Hex(d.threadKey) : "";
-  const doc = filterDoc(d, v.allow, cfg);
+  const doc = filterDoc(d, allow, cfg);
+  if (picked.length) doc.details = picked;
   if (hooks.visit) {
     // the site's own analytics for this visit (G9): any small JSON the hook returns, stored with the report
     try { const a = await hooks.visit(request, env, { app: cfg.app, kind, path: str(d.path, 300) }); if (a != null) doc.analytics = JSON.stringify(a).length <= 8192 ? a : { truncated: true }; } catch { /* a hook never fails a report */ }
@@ -191,7 +196,7 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const res = await storeReport(b, cfg, {
     snapshot,
     id, app: cfg.app, kind, source: "web", build, path: str(d.path, 300), sessionId: idOk(d.sessionId) ? d.sessionId : null,
-    deviceId: v.allow.device && idOk(d.deviceId) ? d.deviceId : "", cc: v.country, device: v.device, text, fingerprint, test, owner: v.owner, threadHash, shotUrl, doc,
+    deviceId: allow.device && idOk(d.deviceId) ? d.deviceId : "", cc: v.country, device: v.device, text, fingerprint, test, owner: v.owner, threadHash, shotUrl, doc,
   });
   if (!res.dup && !test) await later(ctx, afterReport(env, b, cfg, hooks, { id: res.id, kind, source: "web", text, build, at: res.at }));
   return json({ ok: true, id: res.id, dup: res.dup, thread: !!threadHash });
@@ -205,13 +210,13 @@ async function afterReport(env, b, cfg, hooks, report) {
 /** POST {base}/tel: one visit's telemetry doc, upserted by sessionId. Health rules run on it. */
 async function postTel(request, env, b, cfg, hooks, ctx) {
   const v = await visitorOf(cfg, request, env, hooks);
-  if (!v.allow.telemetry) return json({ ok: true, stored: false });
+  if (!background(v.allow.telemetry)) return json({ ok: true, stored: false }); // "report"/"on"/"off": only with a report
   const r = await readJson(request, cfg.limits.body);
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
   if (!idOk(d.sessionId)) return err(400, "sessionId missing or malformed");
   const at = nowIso();
-  const doc = filterDoc(d, v.allow, cfg);
+  const doc = filterDoc(d, reportAllow(v.allow, [], [], false), cfg);
   doc.stages = Array.isArray(d.stages) ? d.stages.slice(0, 50).filter(Array.isArray).map(([n, ms]) => [str(n, 40), num(ms)]) : undefined;
   doc.visibleS = num(d.visibleS);
   doc.path = str(d.path, 300);
@@ -220,7 +225,7 @@ async function postTel(request, env, b, cfg, hooks, ctx) {
   await b.db.prepare(
     "INSERT INTO fr_sessions (id, app, build, device_id, country, device, errors, crashes, test, owner, doc, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12) " +
     "ON CONFLICT(id) DO UPDATE SET build = ?3, errors = MAX(errors, ?7), crashes = MAX(crashes, ?8), test = MAX(test, ?9), owner = MAX(owner, ?10), doc = ?11, updated_at = ?12 WHERE app = ?2",
-  ).bind(d.sessionId, cfg.app, str(d.build, 64), v.allow.device && idOk(d.deviceId) ? d.deviceId : "", v.country, v.device, errors, Math.min(Number(d.crashReports) || 0, 1000),
+  ).bind(d.sessionId, cfg.app, str(d.build, 64), background(v.allow.device) && idOk(d.deviceId) ? d.deviceId : "", v.country, v.device, errors, Math.min(Number(d.crashReports) || 0, 1000),
     test ? 1 : 0, v.owner ? 1 : 0, JSON.stringify(doc), at).run();
   if (!test && !v.owner) await later(ctx, healthOnTel(env, b, cfg, hooks, d, { country: v.country, device: v.device }));
   return json({ ok: true });

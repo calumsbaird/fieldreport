@@ -108,7 +108,7 @@ for (const [ename, engine] of Object.entries(engines)) {
 server.close();
 
 // Suggested edits, the visit and reading depth: a second server with those turned on.
-const s2 = await start({ port: 0, bucket: true, config: { edits: { enabled: true }, snapshot: { enabled: true }, collect: { reading: true, visit: true } } });
+const s2 = await start({ port: 0, bucket: true, config: { edits: { enabled: true }, snapshot: { enabled: true }, collect: { reading: true, visit: true, state: "off", telemetry: "on" }, ui: { kinds: ["feedback"] } } });
 const q2 = async (sql, ...a) => (await s2.env.FR_DB.prepare(sql).bind(...a).all()).results;
 for (const [ename, engine] of Object.entries(engines)) {
   if (which !== "all" && which !== ename) continue;
@@ -165,6 +165,13 @@ for (const [ename, engine] of Object.entries(engines)) {
       await page.locator(".fr-dlg").waitFor();
       await page.waitForFunction(() => !document.querySelector(".fr-attach").disabled, null, { timeout: 5000 });
       assert.match(await page.locator(".fr-dlg .fr-row label").textContent(), /copy of this page/);
+      // one box: no kind picker, one prompt for anything; details as boxes with the site's defaults
+      assert.equal(await page.locator(".fr-kinds").count(), 0);
+      assert.match(await page.locator(".fr-dlg textarea").getAttribute("placeholder"), /anything/);
+      assert.equal(await page.locator("input[data-detail=state]").isChecked(), false, "off: unticked");
+      assert.equal(await page.locator("input[data-detail=telemetry]").isChecked(), true, "on: ticked");
+      await page.locator("input[data-detail=telemetry]").uncheck();
+      await page.locator("input[data-detail=state]").check();
       await page.locator(".fr-dlg textarea").fill(`page copy from ${tag}`);
       await page.locator(".fr-attach").check();
       await page.locator(".fr-send").click();
@@ -175,6 +182,8 @@ for (const [ename, engine] of Object.entries(engines)) {
       assert.match(html, /^<!doctype html>/i); assert.match(html, /<base href="http/); assert.match(html, /id="fr-view"/); assert.match(html, /Second section/);
       assert.doesNotMatch(html, /<script/i); assert.doesNotMatch(html, /typed secret/); assert.doesNotMatch(html, /fr-root/);
       assert.equal(JSON.parse(row.doc).snapshot.scroll[1] > 0, true);
+      assert.deepEqual(JSON.parse(row.doc).details, ["state", "screenshot"], "the boxes the reader ticked");
+      assert.equal(JSON.parse(row.doc).context.load, undefined, "unticked telemetry stays out");
       await page.evaluate(() => { document.getElementById("secret").remove(); window.scrollTo(0, 0); });
     });
     await step(`${tag}: reading depth is sent when the page is left`, async () => {

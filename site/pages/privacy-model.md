@@ -34,6 +34,21 @@ Two refinements apply to any option:
 
 - **Add Quebec or Canada.** Add `CA` to `privacy.consentRegions` to ask Canadian readers first. Country is the finest level the region check uses today.
 - **Honour Global Privacy Control.** fieldreport never sells or shares data. Treating the signal as "no" to every optional category is *planned*.
+- **Let readers add details anyway.** With `ui.offerDetails`, a detail the region turns off is still offered as an unticked box. Ticking it is consent for that one report.
+
+## How each detail is sent
+
+The reader writes in one box. What goes with it is set per detail: the screenshot, the pages in this visit, app state, the device id, performance numbers and time per part of the app.
+
+| Mode | What happens | For example |
+|---|---|---|
+| `"always"` | Sent with every report, and collected in the background without one | A game that needs performance numbers from every session |
+| `"report"` | Sent with every report, never without one | The pages a reader opened before writing in |
+| `"on"` | A box in the dialog, ticked by default | A screenshot of a game scene |
+| `"off"` | A box, unticked by default | App state on a site where it may be personal |
+| `false` | Never | Anything the site has no use for |
+
+The presets set these for you, and the consent rule on top decides what each reader is asked.
 
 ## What each preset collects
 

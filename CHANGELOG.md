@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+Nothing changes for an existing site until it sets one of these.
+- **One box**: with `ui.kinds: ["feedback"]` the dialog is one text box for anything (prompt "What's on your mind? A problem, an idea, anything.", or `ui.prompt`). Reports are stored raw; triage splits them into work items.
+- **A send mode per detail** (`collect.screenshot|visit|state|device|telemetry|perf`): `true`/`"always"` (background and every report), `"report"` (every report, no background), `"on"`/`"off"` (a box, ticked or not), `false`. The server enforces it per report (`reportAllow`), so `/tel` refuses report-only telemetry and crashes carry only background details. Reports list the ticked boxes in `doc.details`.
+- **`ui.offerDetails`**: details off only because of the visitor's region are offered as unticked boxes; a tick is consent for that report.
+
 ## 0.3.0 (2026-12-09)
 - **Comments on text** (with `edits.enabled`, no new switch): the selection pill offers "Suggest edit" and "Comment". A comment is a report of kind `comment` carrying the selected text, paragraph and heading; ops shows it as "Comment on". No migration.
 - Mission rewritten: a one-line need, problems, assumptions and constraints, goals with objectives and a status (planned goals G10 replay and G11 fixes that prove themselves).
