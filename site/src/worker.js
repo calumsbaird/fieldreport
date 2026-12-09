@@ -32,12 +32,12 @@ export default withFieldreport(config, {
     const page = url.pathname === "/" || url.pathname.endsWith("/");
     if (page && (request.method === "GET" || request.method === "HEAD") && wantsMarkdown(request.headers.get("accept"))) {
       const res = await env.ASSETS.fetch(new Request(new URL(url.pathname + "index.md", url), request));
-      return typed(res, ".md", true);
+      if (res.ok) return typed(res, ".md", true); // pages without a markdown version fall through to HTML
     }
     const res = await env.ASSETS.fetch(request);
-    const ext = (url.pathname.match(/\.(md|txt)$/) || [])[0];
+    const ext = url.pathname.endsWith(".md") ? ".md" : url.pathname === "/llms.txt" ? ".txt" : "";
     if (ext) return typed(res, ext, false);
-    if (page && res.ok) { const r = new Response(res.body, res); r.headers.append("vary", "Accept"); return r; }
+    if (page) { const r = new Response(res.body, res); r.headers.append("vary", "Accept"); return r; }
     return res;
   },
 });

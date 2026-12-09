@@ -88,7 +88,8 @@ function agentMd(file, cur) {
   md = md.replace(/<div class="cards">([\s\S]*?)<\/div>/g, (d, inner) => [...inner.matchAll(/href="([^"]+)"><b>([^<]+)<\/b><span>([^<]+)<\/span>/g)].map((m) => `- [${m[2]}](${SITE}/${m[1]}): ${m[3]}`).join("\n"));
   md = md.replace(/<span class="status">([^<]+)<\/span>/g, "*$1*");
   md = md.replace(/\]\(README\.md\)/g, `](${SITE}/how-it-works/)`).replace(/\]\(MISSION\.md\)/g, `](${SITE}/mission/)`);
-  return md.replace(/\]\((?!https?:|#)\/?([^)]*)\)/g, `](${SITE}/$1)`).replace(/\n{3,}/g, "\n\n");
+  const here = `${SITE}/${cur ? cur + "/" : ""}`;
+  return md.replace(/\]\((?![a-z][a-z0-9+.-]*:|#)([^)]*)\)/g, (m, rel) => `](${new URL(rel, here).href})`).replace(/\n{3,}/g, "\n\n");
 }
 
 render("pages/index.md", "", "./", OUT);

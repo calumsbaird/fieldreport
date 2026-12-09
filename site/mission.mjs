@@ -8,7 +8,7 @@ const inline = (s) => marked.parseInline(s.trim());
 const slug = (t) => t.replace(/<[^>]+>/g, "").toLowerCase().replace(/&[a-z]+;/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 // Small diagrams for the problem cards: viewBox 220x110, the shared svg.arch classes.
-const A = `<defs><marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="am" d="M0 0L10 5L0 10z"/></marker><marker id="ph" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>`;
+const A = (n) => `<defs><marker id="pa-${n}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="am" d="M0 0L10 5L0 10z"/></marker><marker id="ph-${n}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>`;
 const t = (x, y, s, c = "ns", a = "middle") => `<text class="${c}" x="${x}" y="${y}" text-anchor="${a}">${s}</text>`;
 const DIAGRAMS = {
   context: `<rect class="nb" x="10" y="30" width="80" height="40" rx="14"/>${t(50, 54, "“It broke”", "nt")}
@@ -34,7 +34,7 @@ ${t(155, 80, "crash never seen")}`,
   drift: `<rect class="nm" x="80" y="6" width="60" height="28" rx="6"/>${t(110, 24, "kit", "nt")}
 ${[[10, "copy A"], [80, "copy B"], [150, "copy C"]].map(([x, s], i) => `<path class="${i === 1 ? "em" : "eh"}" d="M110 34L${x + 30} 66"${i === 1 ? ' marker-end="url(#pa)"' : ""}/><rect class="no" x="${x}" y="70" width="60" height="28" rx="6"/>${t(x + 30, 88, s)}`).join("")}`,
 };
-const diagram = (name, label) => DIAGRAMS[name] ? `<svg class="arch" viewBox="0 0 220 110" role="img" aria-label="${esc(label)}">${A}${DIAGRAMS[name]}</svg>` : "";
+const diagram = (name, label) => DIAGRAMS[name] ? `<svg class="arch" viewBox="0 0 220 110" role="img" aria-label="${esc(label)}">${A(name)}${DIAGRAMS[name].replace(/url\(#p([ah])\)/g, `url(#p$1-${name})`)}</svg>` : "";
 
 // "### Title\nbody" blocks of one section
 const items = (body) => body.split(/^### /m).slice(1).map((b) => { const [title, ...rest] = b.split("\n"); return { title: title.trim(), lines: rest }; });
