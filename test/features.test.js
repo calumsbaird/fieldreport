@@ -49,6 +49,11 @@ test("suggested edits: refused when off; stored with before, after and context w
   const row = await db.prepare("SELECT kind, doc FROM fr_reports WHERE id = ?1").bind(r.body.id).first();
   assert.equal(row.kind, "edit");
   assert.deepEqual(JSON.parse(row.doc).edit, edit);
+  const c = await call("/fr/report", { method: "POST", body: { kind: "comment", text: "unclear", edit: { before: "teh cat", after: "ignored", heading: "Intro" } } });
+  assert.equal(c.status, 200);
+  assert.deepEqual(JSON.parse((await db.prepare("SELECT doc FROM fr_reports WHERE id = ?1").bind(c.body.id).first()).doc).edit, { before: "teh cat", after: "teh cat", context: "", heading: "Intro", anchor: "" });
+  assert.equal((await call("/fr/report", { method: "POST", body: { kind: "comment", text: "x", edit: { before: " " } } })).status, 400, "comment needs a quote");
+  assert.equal((await off.call("/fr/report", { method: "POST", body: { kind: "comment", text: "x", edit: { before: "a" } } })).status, 400, "comments are off with edits");
   assert.equal(editDiff("the quick brown fox", "the slow brown fox"), "the <del>quick</del><ins>slow</ins> brown fox");
   assert.equal(editDiff("a <b>", "a <i>"), "a <del>&lt;b&gt;</del><ins>&lt;i&gt;</ins>");
 });

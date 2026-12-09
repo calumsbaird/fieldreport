@@ -1,6 +1,6 @@
 {
   "name": "fieldreport",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Bug reports, feedback, crash and performance telemetry, monitoring and rollback for Cloudflare Worker sites. Zero dependencies.",
   "type": "module",
   "private": true,

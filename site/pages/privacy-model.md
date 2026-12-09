@@ -1,46 +1,71 @@
 # Privacy
 
-> One config decides what is collected, and the banner and the policy page are generated from it. The server enforces it, whatever the browser sends.
+> The rules differ by country. One config picks how strict a site is, and the banner, the policy page and the server all follow it.
 
-## The rule
+Status as of December 2026. This is a map of the rules, not legal advice.
 
-Privacy is enforced on the server. The client avoids sending what isn't allowed, but the Worker filters every report and visit against the site's config before it is stored, so a modified browser can't put back what the config turned off.
+## The problem
 
-## Presets
+A site that measures anything beyond the request itself (a device id, reading depth, a visit record) stores or reads something on the reader's device. Whether that needs the reader's permission first depends on where they are.
 
-| Preset | Collects | Keeps reports / visits | Fits |
-|---|---|---|---|
-| `minimal` | requests, reports, crashes, screenshots when ticked | 180 / 30 days | essays, docs, a personal site |
-| `standard` | + visit telemetry, a random device id, app state | 365 / 90 days | reading apps, tools |
-| `max` | + time per subsystem, reading depth, screenshots on crash | 730 / 180 days | games, anything with a renderer |
-
-Any single field can be overridden. The preset is a starting point, not a cage.
-
-## Categories
-
-| Category | What | Needs consent where required |
+| Where the reader is | The rule for anything not strictly needed | What it means for a site |
 |---|---|---|
-| Page requests | path, status, timing, country, device class. No cookies, no IP | no |
-| Reports you send | your text, the page and build, the listed context | no (you sent it) |
-| Crash reports | script errors and stalls, with page, build and browser type | no |
-| Screenshots | only when you tick the box, or on a crash with `max`. On text pages, a copy of the page instead, without scripts or anything typed into forms | no |
-| Session telemetry | frame rate, load times, memory and errors, one record per visit | yes |
-| Device id | a random id kept in the browser, not derived from the device | yes |
-| App state | a small snapshot the site chooses | no |
-| Performance detail | time per part of the app | yes |
-| Reading and clicks | how long each section is on screen, summed per page per day | yes |
+| **EU and EEA** | Opt-in first (ePrivacy 5(3) and GDPR). A proposed exemption for aggregated first-party analytics (the Digital Omnibus) is still being negotiated and isn't law | Ask before turning on analytics, and make "no" as easy as "yes" |
+| **UK** | Opt-in first, except since 2026 for first-party statistics used only to improve the site, if readers are told and can object | Simple first-party counts may run without a banner; anything more still asks |
+| **Switzerland** | Tell readers and let them object; opt-in only for sensitive data or profiling | A clear policy page; a banner is the cautious choice |
+| **US states** | Opt-out. About a dozen states require honouring Global Privacy Control signals for sale, sharing and targeted ads | Don't sell or share. First-party data kept to the site falls outside most of it; publish a policy |
+| **Canada** | Federal law accepts implied consent for low-risk data. Quebec's Law 25 needs anything that can identify, locate or profile a reader off by default | Outside Quebec, notice is usually enough; for Quebec, ask first |
+| **Elsewhere** | Mostly a legal basis and a notice (Brazil's LGPD is GDPR-like) | A policy page, deletion on request, limited retention |
 
-## Consent by region
+Everywhere: say what is collected, keep it only as long as needed, and let people see and delete it.
 
-Categories that need consent stay off for visitors from the EU, EEA, UK and Switzerland until they accept the banner. A site can ask everyone instead. Region comes from Cloudflare's country hint, which is a hint, not proof, so a site that needs certainty asks everyone.
+## The options
 
-With `minimal`, nothing needs consent, so there is no banner at all.
+Four ways to stay compliant. Each is a line of config.
 
-## Visitors' control
+| Option | What readers see | fieldreport config | Fits |
+|---|---|---|---|
+| **1. Notice only** | A policy page, no banner anywhere | `preset: "minimal"`: requests, reports, crashes and ticked screenshots. Nothing that needs consent | Essays, docs, a personal site |
+| **2. Ask where the law requires** | A banner in the EU, EEA, UK and Switzerland; elsewhere the extras are on, listed in the policy | `preset: "standard"` or `"max"` (the default regions) | Most sites with readers worldwide |
+| **3. Ask everyone** | The same banner for every reader | `privacy: { consentEverywhere: true }` | Sites that want one behaviour, or can't trust the country hint |
+| **4. Ask fewer** | No banner for UK readers when the extras are first-party statistics only | Drop `GB` from `privacy.consentRegions` | Sites whose extras are only reading depth and visit counts |
 
-- Every site serves a generated policy page listing exactly what its config collects.
-- A visitor can export or delete everything stored for their browser.
-- Old data is deleted on schedule by the cron, per category.
-- The owner's own visits are marked and left out of counts and health rules.
+Two refinements apply to any option:
 
-The generated policy page is a template, not legal advice.
+- **Add Quebec or Canada.** Add `CA` to `privacy.consentRegions` to ask Canadian readers first. Country is the finest level the region check uses today.
+- **Honour Global Privacy Control.** fieldreport never sells or shares data. Treating the signal as "no" to every optional category is *planned*.
+
+## What each preset collects
+
+| Preset | Collects | Keeps reports / visits |
+|---|---|---|
+| `minimal` | requests, reports, crashes, screenshots when ticked | 180 / 30 days |
+| `standard` | + session telemetry, a random device id, app state | 365 / 90 days |
+| `max` | + time per subsystem, reading depth, screenshots on crash | 730 / 180 days |
+
+Any single category can be turned on or off on top of a preset.
+
+| Category | Asks first in consent regions |
+|---|---|
+| Page requests (path, status, country, device class; no cookies, no IP) | no |
+| Reports, edits and comments the reader sends | no: they chose to send it |
+| Crash reports | no |
+| Screenshots, or a copy of the page on text sites, when ticked | no: they ticked it |
+| Pages in this visit, sent with a report | no: sent only with their report |
+| App state | no |
+| Session telemetry, device id, performance detail, reading depth | yes |
+
+## How it holds
+
+- **The server enforces it.** The Worker filters every report and visit against the config before storing it, so a modified browser can't put back what the config turned off.
+- **The policy page is generated** from the same config, so it always lists exactly what is collected.
+- **Readers can export or delete** everything stored for their browser.
+- **Old data is deleted on schedule**, per category.
+- **The country is a hint**, from Cloudflare. Unknown countries are treated as needing consent; a site that needs certainty asks everyone.
+
+## Sources
+
+- EU: [the Digital Omnibus and cookies, October 2026](https://cookiecrumbs.eu/blog/digital-omnibus-cookies.html), [the proposal is not law yet](https://lawcel.com/blog/digital-omnibus-cookie-banner-rules-still-apply)
+- UK: [ICO final guidance on the new exceptions](https://marketinglaw.osborneclarke.com/advertising-regulation/new-exceptions-explained-in-ico-final-guidance-on-storage-and-access-technologies-could-online-advertising-be-next/)
+- US: [Global Privacy Control requirements by state](https://cookie-script.com/privacy-laws/universal-opt-out-mechanisms-in-us-privacy-laws-gpc-requirements-by-state)
+- Canada: [Quebec's Law 25 and cookies](https://mccarthy.ca/en/insights/blogs/techlex/quebecs-law-25-and-cookies-not-so-cookie-cutter)

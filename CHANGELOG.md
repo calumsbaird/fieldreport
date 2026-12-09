@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+- **Comments on text** (with `edits.enabled`, no new switch): the selection pill offers "Suggest edit" and "Comment". A comment is a report of kind `comment` carrying the selected text, paragraph and heading; ops shows it as "Comment on". No migration.
+- Mission rewritten: a one-line need, problems, assumptions and constraints, goals with objectives and a status (planned goals G10 replay and G11 fixes that prove themselves).
+
 ## 0.2.0 (2026-12-08)
 Everything new is off by default: upgrading changes nothing until a site turns it on. Apply migrations `0002_reading.sql` and `0003_snapshots.sql`.
 - **Page snapshots** (`snapshot.enabled`, needs an R2 bucket; migration `0003_snapshots.sql`): on pages without a canvas the screenshot box attaches a copy of the page (scripts, form entries, iframes and `[data-fr-private]` removed). Ops shows it in a sandboxed frame at the reader's width and scroll; retention and erase delete it.

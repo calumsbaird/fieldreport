@@ -1,31 +1,24 @@
 # How it works
 
-> A Worker wrapper, one script tag and one config. Everything else is turned on by adding a line.
+> A Worker wrapper, one script tag and one config. Everything else is a line of config.
 
-## The loop
+<figure class="fig wide"><svg class="arch" viewBox="0 0 640 270" role="img" aria-label="What runs where: the reader's browser sends reports, edits, comments, crashes and reading depth to the site's own Worker, which drops anything the config doesn't allow and stores the rest in D1, with screenshots and page copies in R2. The ops page, a webhook and the admin API read them, and replies appear in the reader's thread.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="am" d="M0 0L10 5L0 10z"/></marker><marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="nb" x="8" y="36" width="150" height="76" rx="6"/><text class="nt" x="83" y="60" text-anchor="middle">Reader's browser</text><text class="ns" x="83" y="78" text-anchor="middle">reports, edits, comments</text><text class="ns" x="83" y="94" text-anchor="middle">crashes, reading depth</text>
+<rect class="nm" x="200" y="20" width="200" height="108" rx="6"/><text class="nt" x="300" y="50" text-anchor="middle">Your Worker</text><text class="ns" x="300" y="70" text-anchor="middle">withFieldreport(config)</text><text class="ns" x="300" y="88" text-anchor="middle">drops what the config</text><text class="ns" x="300" y="102" text-anchor="middle">doesn't allow</text>
+<rect class="nm" x="448" y="20" width="184" height="46" rx="6"/><text class="nt" x="540" y="40" text-anchor="middle">D1</text><text class="ns" x="540" y="56" text-anchor="middle">reports, threads, reading</text>
+<rect class="nc" x="448" y="82" width="184" height="46" rx="6"/><text class="nt" x="540" y="102" text-anchor="middle">R2 (optional)</text><text class="ns" x="540" y="118" text-anchor="middle">screenshots, page copies</text>
+<path class="em" d="M158 74H196" marker-end="url(#a)"/><path class="em" d="M400 44H444" marker-end="url(#a)"/><path class="em" d="M400 104H444" marker-end="url(#a)"/>
+<rect class="nm" x="200" y="172" width="120" height="48" rx="6"/><text class="nt" x="260" y="192" text-anchor="middle">Ops page</text><text class="ns" x="260" y="208" text-anchor="middle">behind Access</text>
+<rect class="nm" x="336" y="172" width="120" height="48" rx="6"/><text class="nt" x="396" y="192" text-anchor="middle">Webhook</text><text class="ns" x="396" y="208" text-anchor="middle">wakes triage</text>
+<rect class="nm" x="472" y="172" width="160" height="48" rx="6"/><text class="nt" x="552" y="192" text-anchor="middle">Admin API</text><text class="ns" x="552" y="208" text-anchor="middle">owner or agent</text>
+<path class="em" d="M260 128V168" marker-end="url(#a)"/><path class="em" d="M390 128V168" marker-end="url(#a)"/><path class="em" d="M552 128V168" marker-end="url(#a)"/>
+<path class="eh" d="M260 220V246H83V116" marker-end="url(#h)"/><text class="el" x="172" y="262" text-anchor="middle">replies appear in the reader's thread</text>
+</svg><figcaption>Everything runs in the site's own Worker and database. Red is the reader; blue is the owner's side.</figcaption></figure>
 
-1. **Something is reported.** A reader taps the button and picks bug, idea or feedback, optionally with a screenshot. Or the page reports itself: a script error, a stall, a lost graphics context. Or the server does: a health rule fails, or a deploy raises the error rate.
-2. **It lands with context.** Build, page, device class, recent errors and any app state the site chooses are attached automatically, so nobody has to ask "which browser?".
-3. **Triage wakes up.** A webhook fires on each new report (ids only, debounced). The owner, or an agent, reads it through the admin API or the ops page and sets a stage: received, backlog, working, PR, shipped.
-4. **The reader sees it.** Each report gets a thread, readable only from the device that sent it. Stage changes and replies show up there, and the reader can answer or reopen.
-5. **The wait is measured.** Time to first response and time to shipped are recorded for every report.
-
-## Tiers
-
-| Tier | Turn on with | Gives |
-|---|---|---|
-| 0 | wrap the Worker | Request counts per minute, path, status and country (no IPs, no cookies), a privacy page, ops stats |
-| 1 | the script tag | Feedback button, screenshots, crash capture, visit telemetry, Web Vitals, reader threads, consent banner |
-| 2 | `init({ getState, plugins })` | App state on reports, plugin context, time per subsystem |
-| Server | a cron trigger | Health rules, rollout watch with optional auto-rollback, retention deletes, triage webhook |
-| CLI | `npx fieldreport rollout deploy` | Gradual deploy: smoke test at 0%, staged traffic with an error-rate gate, automatic revert |
-
-## Adding it to a site
+<figure class="fig wide"><ol class="layers" aria-label="Turn it on in layers"><li class="core"><b>wrap the Worker</b><span>request counts (no cookies, no IP), a privacy page, ops stats</span></li><li class="core"><b>+ the script tag</b><span>feedback button, screenshots, edits and comments, crashes, consent</span></li><li class=""><b>+ <code>init({ getState, plugins })</code></b><span>app state on reports, time per subsystem</span></li><li class=""><b>+ a cron trigger</b><span>health rules, rollout watch, retention deletes, triage webhook</span></li><li class=""><b>+ <code>fieldreport rollout</code></b><span>a gradual deploy with an error-rate gate and automatic revert</span></li></ol><figcaption>Turn it on in layers. Each one is optional; the first two are the whole setup for most sites.</figcaption></figure>
 
 ```js
-// fieldreport.config.js
-export default defineConfig({ app: "blog", preset: "minimal", privacy: { contact: "privacy@example.com" } });
-
 // src/worker.js
 export default withFieldreport(config, { fetch: (req, env) => env.ASSETS.fetch(req) });
 ```
@@ -33,26 +26,3 @@ export default withFieldreport(config, { fetch: (req, env) => env.ASSETS.fetch(r
 ```html
 <script type="module" src="/fr/client.js" data-fieldreport></script>
 ```
-
-Bind a D1 database, apply the migration, and `npx fieldreport check https://your.site` confirms it answers. One database can serve every site: each row carries the site's name.
-
-## What a report carries
-
-| Part | Example | Needs |
-|---|---|---|
-| What the reader wrote | "The second chart is blank" | nothing: they sent it |
-| Where | page, scroll position, viewport | nothing |
-| Which build | the Worker version id | nothing |
-| Device class | iPhone, Android phone, Desktop | nothing |
-| Recent errors | the last script errors on this page | crash capture |
-| Screenshot | the page as they saw it: an image of a canvas, or a copy of the page on text sites | the reader ticks the box |
-| App state | the current view, a level, a setting | the site opts in |
-| The visit | entry page, referrer, pages seen, reading depth | planned (G9) |
-
-## For agents
-
-Agents read reports first. Context is structured JSON, report text is always treated as untrusted data, and agents can file reports of their own with a token (`source = agent:<name>`). One report per cause: repeats of the same crash add to a count instead of a new report.
-
-## Restyling
-
-The button and dialog are styled through CSS variables (`--fr-bg`, `--fr-fg`, `--fr-accent`, `--fr-radius`, `--fr-font`), so a site can make them match in a few lines. Or hide the launcher and call `fr.open()` from the site's own link.

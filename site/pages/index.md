@@ -1,8 +1,8 @@
-<span class="status">Draft mission · v0.1.0</span>
+<span class="status">Draft mission · v0.3.0</span>
 
 # Hear from every reader, and close the loop
 
-> One small kit for Cloudflare Worker sites: feedback, suggested edits, crash and health reports, and the visit behind each one, in one inbox for every site, with an answer the reader can see.
+> One small kit for Cloudflare Worker sites: feedback, suggested edits and comments, crash and health reports, and the visit behind each one, in one inbox for every site, with an answer the reader can see.
 
 <figure class="fig wide"><svg class="arch" viewBox="0 0 640 236" role="img" aria-label="The loop: a reader or the site itself files a report; it lands in one inbox with the visit behind it; the owner or an agent triages it; the fix ships and the reader sees the answer on their own device.">
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="am" d="M0 0L10 5L0 10z"/></marker><marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="ah" d="M0 0L10 5L0 10z"/></marker></defs>
@@ -21,4 +21,4 @@ Most small sites hear nothing from the people who read them. When something brea
 
 It is a library, not a service: each owner deploys it in their own Worker and their own database. One config decides what is collected, and the consent banner and the privacy page are generated from that same config, so they always agree.
 
-<div class="cards"><a class="card" href="mission/"><b>Mission</b><span>The need, the problems, and nine goals with how we'll know they are met.</span></a><a class="card" href="how-it-works/"><b>How it works</b><span>The loop, the tiers, and the two lines it takes to add.</span></a><a class="card" href="privacy-model/"><b>Privacy</b><span>Presets, consent by region, and what the server refuses.</span></a><a class="card" href="roadmap/"><b>Roadmap</b><span>What shipped, what's next, and the sites it will run on.</span></a></div>
+<div class="cards"><a class="card" href="mission/"><b>Mission</b><span>The need, the problems, and the goals, with what is built and what is planned.</span></a><a class="card" href="how-it-works/"><b>How it works</b><span>What runs where, and the two lines it takes to add.</span></a><a class="card" href="privacy-model/"><b>Privacy</b><span>What each country requires, and four ways to comply.</span></a><a class="card" href="roadmap/"><b>Roadmap</b><span>What shipped, what's next, and the sites it will run on.</span></a></div>
