@@ -182,7 +182,7 @@ for (const [ename, engine] of Object.entries(engines)) {
       assert.match(html, /^<!doctype html>/i); assert.match(html, /<base href="http/); assert.match(html, /id="fr-view"/); assert.match(html, /Second section/);
       assert.doesNotMatch(html, /<script/i); assert.doesNotMatch(html, /typed secret/); assert.doesNotMatch(html, /fr-root/);
       assert.equal(JSON.parse(row.doc).snapshot.scroll[1] > 0, true);
-      assert.deepEqual(JSON.parse(row.doc).details, ["state", "screenshot"], "the boxes the reader ticked");
+      assert.deepEqual(JSON.parse(row.doc).details, ["state"], "the boxes the reader ticked");
       assert.equal(JSON.parse(row.doc).context.load, undefined, "unticked telemetry stays out");
       await page.evaluate(() => { document.getElementById("secret").remove(); window.scrollTo(0, 0); });
     });

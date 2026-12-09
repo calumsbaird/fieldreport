@@ -219,6 +219,7 @@ export function init(o = {}) {
     await cfgP;
     if (!allow("crashes")) return false;
     const doc = { id: rid(), kind: "crash", cause, text: clip(`[${cause}] ${message}`, 4000), stack: clip(stack, 8000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: bg("state") ? state() : undefined, plugins: bg("state") ? pluginContext() : undefined, context: { ...context(), ...extra } };
+    if (!bg("perf")) delete doc.context.spans;
     if (cfg.allow.screenshot === "auto") doc.screenshot = await takeShot().catch(() => null);
     return send("/report", doc, !doc.screenshot);
   }
@@ -500,7 +501,8 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
       const details = [...dlg.querySelectorAll("input[data-detail]")].filter((c) => c.checked).map((c) => c.dataset.detail);
-      if (cb.checked && (shot || snap) && ticks("screenshot")) details.push("screenshot");
+      if (shotAlways) { const [s, p] = await Promise.all([shotP, snapP]); shot = s; snap = p; } // promised in "What's sent"
+      if (cb.checked && (shot || snap) && ["on", "off"].includes(mode("screenshot"))) details.push("screenshot");
       const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "", details });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(close, 900); }
       else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
@@ -516,6 +518,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     details = (Array.isArray(details) ? details : []).filter((k) => may(k));
     const ctx = { ...context(), ...(extra || {}) };
     if (!rides("perf", details)) delete ctx.spans;
+    if (!rides("telemetry", details)) for (const k of ["load", "fps", "memory", "longTasks", "vitals"]) delete ctx[k];
     const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: rides("device", details) ? deviceId(true) : "", path: location.pathname, context: ctx };
     if (rides("state", details)) { doc.state = state(); doc.plugins = pluginContext(); }
     if (details.length) doc.details = details;
