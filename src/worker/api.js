@@ -6,7 +6,7 @@ import { notify } from "./notify.js";
 import { healthOnTel } from "./health.js";
 
 const SHOT_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
-const PEOPLE = new Set(["bug", "feature", "feedback", "survey", "edit"]);
+const PEOPLE = new Set(["bug", "feature", "feedback", "survey", "edit", "comment"]);
 /** A sender's own id for a report (so retries dedupe), unless malformed or in the server's reserved `health-` space. */
 const clientId = (id) => (idOk(id) && !/^health-/i.test(id) ? id : crypto.randomUUID());
 const AGENT_KINDS = new Set(["agent", "bug", "feature", "feedback"]);
@@ -101,7 +101,7 @@ export function filterDoc(d, allow, cfg) {
     out.plugins = Object.fromEntries(Object.entries(d.plugins).slice(0, 20).map(([k, v]) => [k.slice(0, 40), JSON.stringify(v ?? null).length <= 4096 ? v : { truncated: true }]));
   }
   if (allow.visit && d.visit) out.visit = visitOf(d.visit);
-  if (d.kind === "edit" && d.edit) out.edit = editOf(d.edit, cfg?.edits?.maxChars || 2000);
+  if ((d.kind === "edit" || d.kind === "comment") && d.edit) out.edit = editOf(d.edit, cfg?.edits?.maxChars || 2000);
   if (d.cause) out.cause = str(d.cause, 40);
   if (d.stack) out.stack = str(d.stack, 8000);
   if (d.rating !== undefined) out.rating = num(d.rating);
@@ -166,6 +166,14 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
     const e = d.edit;
     if (!e || typeof e.before !== "string" || typeof e.after !== "string" || !e.before.trim() || e.before === e.after) return err(400, "edit needs the text before and after");
     if (e.before.length > cfg.edits.maxChars || e.after.length > cfg.edits.maxChars) return err(413, "edit too long");
+  }
+  if (kind === "comment") {
+    // a comment on selected text (config.edits): the quote travels as edit.before, unchanged
+    if (!cfg.edits.enabled) return err(400, "comments on text are off on this site");
+    const e = d.edit;
+    if (!e || typeof e.before !== "string" || !e.before.trim()) return err(400, "comment needs the selected text");
+    if (e.before.length > cfg.edits.maxChars) return err(413, "selection too long");
+    d.edit = { ...e, after: e.before };
   }
   const id = clientId(d.id);
   const exists = await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1").bind(id).first();

@@ -363,8 +363,10 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
 .fr-consent{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:2147483002;width:min(560px,calc(100% - 24px));background:var(--fr-bg);color:var(--fr-fg);
  border:1px solid var(--fr-line);border-radius:var(--fr-radius);box-shadow:var(--fr-shadow);padding:14px 16px;font-size:13px}
 .fr-consent p{margin:0 0 10px}.fr-consent .fr-acts{margin-top:0}
-.fr-pill{position:absolute;z-index:2147483000;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--fr-line);background:var(--fr-bg);color:var(--fr-fg);
- box-shadow:0 4px 16px rgba(0,0,0,.16);font:600 13px/1 var(--fr-font);cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.fr-pill{position:absolute;z-index:2147483000;display:inline-flex;align-items:stretch;height:34px;border-radius:999px;border:1px solid var(--fr-line);background:var(--fr-bg);color:var(--fr-fg);overflow:hidden;
+ box-shadow:0 4px 16px rgba(0,0,0,.16);font:600 13px/1 var(--fr-font)}
+.fr-pill button{display:inline-flex;align-items:center;gap:6px;padding:0 12px;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.fr-pill button+button{border-left:1px solid var(--fr-line)}.fr-pill button:hover{background:var(--fr-chip)}
 .fr-dlg>.fr-sub{margin:-4px 0 8px}.fr-before{margin:0 0 8px;padding:8px 10px;border-radius:10px;background:var(--fr-chip);font-size:13px;color:var(--fr-sub);max-height:7.5em;overflow:auto;white-space:pre-wrap}
 .fr-note{display:block;width:100%;min-height:36px;margin-top:8px;border-radius:10px;border:1px solid var(--fr-line);background:transparent;color:inherit;padding:0 10px;font:16px/1.4 var(--fr-font)}`;
   };
@@ -497,7 +499,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (rating != null) doc.rating = rating;
     if (question) doc.question = clip(question, 300);
     if (allow("visit")) doc.visit = visitTrail(true);
-    if (kind === "edit" && edit) doc.edit = edit;
+    if ((kind === "edit" || kind === "comment") && edit) doc.edit = edit;
     if (screenshot && allow("screenshot")) doc.screenshot = screenshot;
     if (snapshot && allow("screenshot") && cfg.snapshot) doc.snapshot = snapshot;
     if (kind !== "crash") doc.threadKey = threads.newKey();
@@ -528,21 +530,25 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (!info) { hidePill(); return; }
     picked = info; mount(); root.dataset.theme = theme(ui());
     if (!pill) {
-      pill = el("button", "fr-pill"); pill.type = "button"; pill.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>`;
-      pill.append(document.createTextNode("Suggest edit"));
+      pill = el("div", "fr-pill");
+      const mk = (act, label, svg) => { const b = el("button"); b.type = "button"; b.dataset.act = act; b.innerHTML = svg; b.append(document.createTextNode(label)); return b; };
+      pill.append(
+        mk("edit", "Suggest edit", `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>`),
+        mk("comment", "Comment", `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>`));
       for (const ev of ["pointerdown", "mousedown", "touchstart"]) pill.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
-      pill.addEventListener("click", (e) => { e.stopPropagation(); const p = picked; hidePill(); suggestEdit(p); });
+      pill.addEventListener("click", (e) => { e.stopPropagation(); const b = e.target.closest("button"); if (!b) return; const p = picked; hidePill(); suggestEdit(p, b.dataset.act); });
       root.appendChild(pill);
     }
     // below the selection (phones show their own menu above it), kept inside the viewport
-    const r = info.rect, w = 128;
+    const r = info.rect, w = 216;
     pill.style.left = `${Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8) + scrollX)}px`;
     pill.style.top = `${Math.round((r.bottom + 44 > innerHeight ? r.top - 44 : r.bottom + 10) + scrollY)}px`;
   }, 0);
   document.addEventListener("selectionchange", onSelect);
 
-  /** The edit dialog for a selection (default: the current one). Resolves when it closes. */
-  async function suggestEdit(info) {
+  /** The edit (or, with mode "comment", comment) dialog for a selection (default: the current one). Resolves when it closes. */
+  async function suggestEdit(info, mode = "edit") {
+    const cm = mode === "comment";
     await cfgP;
     if (!cfg.edits || dialog) return false;
     info = info || selectionInfo();
@@ -551,17 +557,18 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     const u = ui();
     root.dataset.theme = theme(u);
     const back = el("div", "fr-back"); dialog = back;
-    const dlg = el("div", "fr-dlg"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-label", "Suggest an edit");
-    dlg.appendChild(el("h2", "", "Suggest an edit"));
+    const dlg = el("div", "fr-dlg"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-label", cm ? "Comment on this text" : "Suggest an edit");
+    dlg.appendChild(el("h2", "", cm ? "Comment on this text" : "Suggest an edit"));
     if (info.heading) dlg.appendChild(el("div", "fr-sub", `Under “${info.heading}”`));
     const before = el("div", "fr-before", info.text); before.setAttribute("aria-label", "Original text");
-    const ta = el("textarea"); ta.value = info.text; ta.maxLength = cfg.edits.maxChars || 2000; ta.setAttribute("aria-label", "Your version");
+    const ta = el("textarea"); ta.value = cm ? "" : info.text; ta.maxLength = cm ? (cfg.limits?.text || 4000) : (cfg.edits.maxChars || 2000); ta.setAttribute("aria-label", cm ? "Your comment" : "Your version");
+    if (cm) ta.placeholder = "What's wrong, unclear or missing here?";
     const note = el("input", "fr-note"); note.placeholder = "Why? (optional)"; note.maxLength = 500;
     const msg = el("div", "fr-msg"); msg.setAttribute("role", "status");
-    const acts = el("div", "fr-acts"), cancel = el("button", "", "Cancel"), send = el("button", "fr-send", "Send edit"); cancel.type = send.type = "button"; acts.append(cancel, send);
+    const acts = el("div", "fr-acts"), cancel = el("button", "", "Cancel"), send = el("button", "fr-send", cm ? "Send comment" : "Send edit"); cancel.type = send.type = "button"; acts.append(cancel, send);
     const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
-    what.appendChild(el("div", "", "The text before and after, the paragraph it's in, the page and build" + (allow("visit") ? ", and the pages you opened in this tab" : "") + ". Nothing changes on the page until the owner accepts it."));
-    dlg.append(before, ta, note, what, msg, acts); back.appendChild(dlg);
+    what.appendChild(el("div", "", (cm ? "Your comment, the text you selected" : "The text before and after") + ", the paragraph it's in, the page and build" + (allow("visit") ? ", and the pages you opened in this tab" : "") + ". Nothing changes on the page until the owner accepts it."));
+    dlg.append(before, ta, ...(cm ? [] : [note]), what, msg, acts); back.appendChild(dlg);
     for (const ev of ["keydown", "keyup", "keypress", "pointerdown", "touchstart", "mousedown", "wheel"]) back.addEventListener(ev, (e) => e.stopPropagation(), { passive: ev !== "keydown" });
     let done;
     const closed = new Promise((r) => { done = r; });
@@ -571,6 +578,15 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     back.addEventListener("click", (e) => { if (e.target === back) close(false); });
     cancel.addEventListener("click", () => close(false));
     send.addEventListener("click", async () => {
+      if (cm) {
+        const text = ta.value.trim();
+        if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
+        send.disabled = true; msg.textContent = "Sending…";
+        const ok = await report(text, { kind: "comment", edit: { before: info.text, after: info.text, context: info.context, heading: info.heading, anchor: info.anchor } });
+        if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(() => close(ok), 900); }
+        else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
+        return;
+      }
       const after = ta.value;
       if (after.trim() === info.text.trim()) { msg.textContent = "Change the text first."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
@@ -580,7 +596,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
     });
     root.appendChild(back);
-    setTimeout(() => { ta.focus(); ta.select(); }, 0);
+    setTimeout(() => { ta.focus(); if (!cm) ta.select(); }, 0);
     return closed;
   }
 

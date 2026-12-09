@@ -115,8 +115,8 @@ export function defineConfig(c = {}) {
 }
 
 /** Report kinds. People send bug | feature | feedback | survey; the client sends crash; servers file health; agents send agent. */
-export const KINDS = ["bug", "feature", "feedback", "survey", "edit", "crash", "health", "agent"];
-export const CLIENT_KINDS = new Set(["bug", "feature", "feedback", "survey", "edit", "crash"]);
+export const KINDS = ["bug", "feature", "feedback", "survey", "edit", "comment", "crash", "health", "agent"];
+export const CLIENT_KINDS = new Set(["bug", "feature", "feedback", "survey", "edit", "comment", "crash"]);
 export const UI_KINDS = ["bug", "feature", "feedback", "survey"];
 
 /** True when this visitor must opt in to `consent: true` categories. country = request.cf.country (may be ""). */

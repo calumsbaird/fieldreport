@@ -129,7 +129,7 @@ for (const [ename, engine] of Object.entries(engines)) {
       await page.locator(".fr-pill").waitFor();
       const box = await page.locator(".fr-pill").boundingBox(), vw = page.viewportSize().width;
       assert.ok(box.x >= 0 && box.x + box.width <= vw, "pill inside the viewport");
-      await page.locator(".fr-pill").click();
+      await page.locator(".fr-pill [data-act=edit]").click();
       await page.locator(".fr-dlg textarea").waitFor();
       assert.equal(await page.locator(".fr-before").textContent(), "Teh typo");
       await page.locator(".fr-dlg textarea").fill("The typo");
@@ -144,6 +144,20 @@ for (const [ename, engine] of Object.entries(engines)) {
       assert.match(doc.edit.context, /^Paragraph 1 of this section/);
       assert.deepEqual(doc.visit.pages.map((p) => p.path), ["/", "/article.html"]);
       assert.equal(rows[0].thread_hash.length, 64, "an edit gets a thread like any report");
+    });
+    await step(`${tag}: select text, Comment, send; the report carries the quote and the comment`, async () => {
+      await page.evaluate(() => { const t = [...document.querySelectorAll("main p")][1].firstChild; const r = document.createRange(); const i = t.textContent.indexOf("Teh typo"); r.setStart(t, i); r.setEnd(t, i + 8); const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
+      await page.locator(".fr-pill [data-act=comment]").click();
+      await page.locator(".fr-dlg textarea").waitFor();
+      assert.equal(await page.locator(".fr-dlg textarea").inputValue(), "", "comment starts empty");
+      await page.locator(".fr-dlg textarea").fill("This sentence is unclear");
+      if (shotsDir) await page.screenshot({ path: `${shotsDir}/${ename}-${vname}-comment.png` });
+      await page.locator(".fr-send").click();
+      await page.locator(".fr-dlg").waitFor({ state: "detached" });
+      const rows = await q2("SELECT text, doc FROM fr_reports WHERE kind = 'comment' ORDER BY created_at DESC LIMIT 1");
+      assert.equal(rows[0].text, "This sentence is unclear");
+      const doc = JSON.parse(rows[0].doc);
+      assert.equal(doc.edit.before, "Teh typo"); assert.equal(doc.edit.after, "Teh typo"); assert.equal(doc.edit.heading, "First section");
     });
     await step(`${tag}: a page without a canvas offers a copy of the page; it lands in the bucket without scripts or form entries`, async () => {
       await page.evaluate(() => { const i = document.createElement("input"); i.id = "secret"; i.value = "typed secret"; document.querySelector("main").append(i); window.scrollTo(0, 400); });
