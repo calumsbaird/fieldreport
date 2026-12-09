@@ -12,5 +12,5 @@ export default defineConfig({
   privacy: { siteName: "fieldreport", contact: "" },
   ui: { kinds: ["bug", "feature", "feedback"], icon: "bubble", title: "Send feedback" },
   owner: { cookie: "fr_owner", domain: ".csbaird.com" },
-  ops: { path: "" }, // the inbox is the ops Worker's (site/ops), not this site's
+  ops: { path: "" }, // the all-sites inbox is a separate ops Worker, kept with the sites that use it
 });
