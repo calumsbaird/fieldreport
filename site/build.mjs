@@ -8,7 +8,7 @@ import { marked } from "marked";
 const PAGES = [
   ["mission", "Mission", "../MISSION.md"],
   ["how-it-works", "How it works"],
-  ["privacy", "Privacy"],
+  ["privacy-model", "Privacy"],
   ["roadmap", "Roadmap"],
 ];
 const OUT = "dist";
@@ -18,7 +18,7 @@ mkdirSync(OUT, { recursive: true });
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const THEME = `<button type="button" class="theme" aria-label="Toggle light and dark mode" title="Light / dark"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg></button><script>{const r=document.documentElement,k='theme',t=localStorage.getItem(k);if(t)r.dataset.theme=t;document.currentScript.previousElementSibling.onclick=()=>{const d=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=d?'light':'dark';localStorage.setItem(k,r.dataset.theme)}}</script>`;
-const FOOTER = `<footer class="site"><div><span>© 2026 <a href="https://csbaird.com/">csbaird.com</a></span><span>Part of <a href="https://factory.csbaird.com/">the factory model</a></span></div></footer>`;
+const FOOTER = `<footer class="site"><div><span>© 2026 <a href="https://csbaird.com/">csbaird.com</a></span><span><a href="/privacy">Privacy policy</a> · Part of <a href="https://factory.csbaird.com/">the factory model</a></span></div></footer>`;
 const nav = (cur, root) => `<nav class="site"><a class="brand${cur === "" ? " cur" : ""}" href="${root}">fieldreport</a>${PAGES.map(
   ([p, t]) => `<a${cur === p ? ' class="cur" aria-current="page"' : ""} href="${root}${p}/">${t}</a>`).join("")}<span class="tools">${THEME}</span></nav>`;
 const CSS = readFileSync("src/page.css", "utf8") + readFileSync("src/nav.css", "utf8");
@@ -64,6 +64,7 @@ ${nav(cur, root)}
 ${html}
 </main>
 ${FOOTER}
+<script type="module" src="/fr/client.js" data-fieldreport></script>
 </body>
 </html>
 `;

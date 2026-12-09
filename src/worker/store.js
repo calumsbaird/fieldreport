@@ -21,6 +21,25 @@ export async function putShot(b, app, id, dataUrl) {
   return { shot: null, shot_key: key };
 }
 
+/** Stores a page snapshot (HTML) in R2 and returns its key. */
+export async function putSnapshot(b, app, id, html) {
+  const key = `fr/${app}/${id}.html`;
+  await b.bucket.put(key, html, { httpMetadata: { contentType: "text/html; charset=utf-8" } });
+  return key;
+}
+
+/**
+ * A page snapshot as a Response, locked down: a CSP sandbox (no scripts, no same-origin access, no forms), so the copy can
+ * load the site's styles and images but can never act. Framed only by the ops page itself.
+ */
+export async function getSnapshot(b, key) {
+  if (!key || !b.bucket) return null;
+  const o = await b.bucket.get(key);
+  if (!o) return null;
+  return new Response(o.body, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "referrer-policy": "no-referrer",
+    "content-security-policy": "sandbox; script-src 'none'; object-src 'none'; form-action 'none'; base-uri *; frame-ancestors 'self'", "x-content-type-options": "nosniff" } });
+}
+
 /** The screenshot as a Response (private, no-store) or null. */
 export async function getShot(b, row) {
   if (row?.shot_key && b.bucket) {

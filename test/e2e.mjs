@@ -106,5 +106,80 @@ for (const [ename, engine] of Object.entries(engines)) {
   await browser.close();
 }
 server.close();
+
+// Suggested edits, the visit and reading depth: a second server with those turned on.
+const s2 = await start({ port: 0, bucket: true, config: { edits: { enabled: true }, snapshot: { enabled: true }, collect: { reading: true, visit: true } } });
+const q2 = async (sql, ...a) => (await s2.env.FR_DB.prepare(sql).bind(...a).all()).results;
+for (const [ename, engine] of Object.entries(engines)) {
+  if (which !== "all" && which !== ename) continue;
+  const browser = await engine.launch();
+  for (const [vname, opts] of [["phone", { ...devices["iPhone 13"], ...(ename === "chromium" ? { isMobile: undefined, hasTouch: true, defaultBrowserType: undefined } : { defaultBrowserType: undefined }) }], ["desktop", { viewport: { width: 1280, height: 800 } }]]) {
+    const tag = `${ename}/${vname}`;
+    // reading leaves out test browsers, so this context looks like a person's (a plain user agent, no webdriver flag)
+    const ctx = await browser.newContext({ ...opts, deviceScaleFactor: 1, ...(vname === "desktop" ? { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15" } : {}) });
+    await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false }));
+    const page = await ctx.newPage();
+    const errors = []; page.on("pageerror", (e) => errors.push(e.message));
+    await page.goto(s2.url + "/");
+    await page.waitForFunction(() => window.fr?.config?.edits);
+    await page.goto(s2.url + "/article.html");
+    await page.waitForFunction(() => window.__fieldreport?.config?.edits);
+    await step(`${tag}: select text, Suggest edit, send; the report carries the edit and the visit`, async () => {
+      await page.evaluate(() => { const t = [...document.querySelectorAll("main p")][1].firstChild; const r = document.createRange(); const i = t.textContent.indexOf("Teh typo"); r.setStart(t, i); r.setEnd(t, i + 8); const s = getSelection(); s.removeAllRanges(); s.addRange(r); });
+      await page.locator(".fr-pill").waitFor();
+      const box = await page.locator(".fr-pill").boundingBox(), vw = page.viewportSize().width;
+      assert.ok(box.x >= 0 && box.x + box.width <= vw, "pill inside the viewport");
+      await page.locator(".fr-pill").click();
+      await page.locator(".fr-dlg textarea").waitFor();
+      assert.equal(await page.locator(".fr-before").textContent(), "Teh typo");
+      await page.locator(".fr-dlg textarea").fill("The typo");
+      const overflow = await page.evaluate(() => document.querySelector(".fr-dlg").scrollWidth > document.querySelector(".fr-dlg").clientWidth + 1);
+      assert.equal(overflow, false, "edit dialog has no horizontal overflow");
+      if (shotsDir) await page.screenshot({ path: `${shotsDir}/${ename}-${vname}-edit.png` });
+      await page.locator(".fr-send").click();
+      await page.locator(".fr-dlg").waitFor({ state: "detached" });
+      const rows = await q2("SELECT kind, text, doc, thread_hash FROM fr_reports WHERE kind = 'edit' ORDER BY created_at DESC LIMIT 1");
+      const doc = JSON.parse(rows[0].doc);
+      assert.equal(doc.edit.before, "Teh typo"); assert.equal(doc.edit.after, "The typo"); assert.equal(doc.edit.heading, "First section"); assert.equal(doc.edit.anchor, "first");
+      assert.match(doc.edit.context, /^Paragraph 1 of this section/);
+      assert.deepEqual(doc.visit.pages.map((p) => p.path), ["/", "/article.html"]);
+      assert.equal(rows[0].thread_hash.length, 64, "an edit gets a thread like any report");
+    });
+    await step(`${tag}: a page without a canvas offers a copy of the page; it lands in the bucket without scripts or form entries`, async () => {
+      await page.evaluate(() => { const i = document.createElement("input"); i.id = "secret"; i.value = "typed secret"; document.querySelector("main").append(i); window.scrollTo(0, 400); });
+      await page.locator(".fr-btn").click();
+      await page.locator(".fr-dlg").waitFor();
+      await page.waitForFunction(() => !document.querySelector(".fr-attach").disabled, null, { timeout: 5000 });
+      assert.match(await page.locator(".fr-dlg .fr-row label").textContent(), /copy of this page/);
+      await page.locator(".fr-dlg textarea").fill(`page copy from ${tag}`);
+      await page.locator(".fr-attach").check();
+      await page.locator(".fr-send").click();
+      await page.locator(".fr-dlg").waitFor({ state: "detached" });
+      const row = (await q2("SELECT snap_key, doc FROM fr_reports WHERE text = ?1", `page copy from ${tag}`))[0];
+      assert.ok(row.snap_key, "snapshot stored");
+      const html = String(s2.env.FR_BUCKET.map.get(row.snap_key).body);
+      assert.match(html, /^<!doctype html>/i); assert.match(html, /<base href="http/); assert.match(html, /id="fr-view"/); assert.match(html, /Second section/);
+      assert.doesNotMatch(html, /<script/i); assert.doesNotMatch(html, /typed secret/); assert.doesNotMatch(html, /fr-root/);
+      assert.equal(JSON.parse(row.doc).snapshot.scroll[1] > 0, true);
+      await page.evaluate(() => { document.getElementById("secret").remove(); window.scrollTo(0, 0); });
+    });
+    await step(`${tag}: reading depth is sent when the page is left`, async () => {
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await page.waitForTimeout(2200);
+      // a real navigation's pagehide beacon isn't delivered in headless runs, so fire the event the client listens for
+      await page.evaluate(() => dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
+      await page.waitForTimeout(400);
+      const rows = await q2("SELECT section, views, reached, depth, ms FROM fr_reading WHERE path = '/article.html' ORDER BY ord");
+      const pageRow = rows.find((r) => r.section === "");
+      assert.ok(pageRow && pageRow.views >= 1 && pageRow.depth >= 90, `page row: ${JSON.stringify(pageRow)}`);
+      assert.ok(rows.find((r) => r.section === "third")?.reached >= 1, "third section reached");
+      assert.ok(rows.reduce((a, r) => a + (r.section ? r.ms : 0), 0) >= 2000, "time summed per section");
+    });
+    await step(`${tag}: no page errors`, async () => assert.deepEqual(errors, []));
+    await ctx.close();
+  }
+  await browser.close();
+}
+s2.server.close();
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

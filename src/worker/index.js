@@ -11,7 +11,8 @@
 //   // and in scheduled(): ctx.waitUntil(fr.scheduled(controller, env, ctx));
 //
 // hooks (code, kept out of the plain-data config): { rules: [{ id, label, check(doc) }], onReport(report, env),
-//   db(env), bucket(env), build(env) }.
+//   db(env), bucket(env), build(env), owner(request, env) -> bool (the owner's devices), visit(request, env, info) -> JSON
+//   (the site's own analytics for this visit, stored with each report) }.
 // Bindings: FR_DB (D1), optional FR_BUCKET (R2). Secrets: FR_ADMIN_TOKEN, FR_AGENT_TOKEN, FR_NOTIFY_URL/TOKEN, CF_API_TOKEN, CF_ACCOUNT_ID.
 import { defineConfig, clientConfig } from "../config.js";
 import { json, err, nowIso, bearer, safeEqual, country } from "./http.js";
@@ -47,14 +48,16 @@ export function createFieldreport(config, hooks = {}) {
   async function handle(request, env, ctx) {
     const url = new URL(request.url);
     const p = url.pathname;
-    const isOps = cfg.ops.path && (p === cfg.ops.path || p.startsWith(cfg.ops.path + "/"));
     const isPolicy = cfg.privacy.page && p === cfg.privacy.page;
+    const opsRoot = cfg.ops.path === "/";
+    const opsBase = opsRoot ? "" : cfg.ops.path;
+    const isOps = !!cfg.ops.path && (opsRoot ? !isPolicy && !p.startsWith(base + "/") : p === opsBase || p.startsWith(opsBase + "/"));
     if (!isOps && !isPolicy && !p.startsWith(base + "/")) return null;
     try {
       if (isPolicy) return request.method === "GET" || request.method === "HEAD" ? policyResponse(cfg, request, country(request)) : null;
       if (isOps) {
         if (!(await opsAuth(request, env))) return err(403, "forbidden: sign in with Cloudflare Access");
-        return await opsRoute(request, env, bindings(env, hooks), cfg, p.slice(cfg.ops.path.length), url);
+        return await opsRoute(request, env, bindings(env, hooks), cfg, p.slice(opsBase.length), url, hooks);
       }
       const sub = p.slice(base.length + 1);
       if (sub === "client.js") return new Response(CLIENT_SOURCE, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=300" } });
@@ -100,12 +103,12 @@ export async function retention(b, cfg, nowMs = Date.now()) {
   // screenshots first, in batches: the object goes before the row that points to it, so nothing is left behind in R2
   let shots = 0;
   for (let i = 0; i < 100; i++) {
-    const rows = (await b.db.prepare("SELECT id, shot_key FROM fr_reports WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL) AND (created_at < ?2 OR updated_at < ?3) LIMIT 500").bind(app, shotCut, repCut).all()).results || [];
+    const rows = (await b.db.prepare("SELECT id, shot_key, snap_key FROM fr_reports WHERE app = ?1 AND (shot IS NOT NULL OR shot_key IS NOT NULL OR snap_key IS NOT NULL) AND (created_at < ?2 OR updated_at < ?3) LIMIT 500").bind(app, shotCut, repCut).all()).results || [];
     if (!rows.length) break;
-    await deleteShots(b, rows.map((x) => x.shot_key).filter(Boolean));
+    await deleteShots(b, rows.flatMap((x) => [x.shot_key, x.snap_key]).filter(Boolean));
     for (let j = 0; j < rows.length; j += 50) {
       const ids = rows.slice(j, j + 50).map((x) => x.id);
-      const res = await b.db.prepare(`UPDATE fr_reports SET shot = NULL, shot_key = NULL WHERE id IN (${ids.map((_, k) => `?${k + 1}`).join(",")})`).bind(...ids).run();
+      const res = await b.db.prepare(`UPDATE fr_reports SET shot = NULL, shot_key = NULL, snap_key = NULL WHERE id IN (${ids.map((_, k) => `?${k + 1}`).join(",")})`).bind(...ids).run();
       shots += res?.meta?.changes ?? 0;
     }
   }
@@ -113,8 +116,9 @@ export async function retention(b, cfg, nowMs = Date.now()) {
   const reports = await b.db.prepare("DELETE FROM fr_reports WHERE app = ?1 AND updated_at < ?2").bind(app, repCut).run();
   const sessions = await b.db.prepare("DELETE FROM fr_sessions WHERE app = ?1 AND updated_at < ?2").bind(app, d(r.sessions)).run();
   const requests = await b.db.prepare("DELETE FROM fr_requests WHERE app = ?1 AND minute < ?2").bind(app, d(r.requests).slice(0, 16)).run();
+  const reading = await b.db.prepare("DELETE FROM fr_reading WHERE app = ?1 AND day < ?2").bind(app, d(r.sessions).slice(0, 10)).run();
   const n = (x) => x?.meta?.changes ?? 0;
-  return { screenshots: shots, reports: n(reports), sessions: n(sessions), requests: n(requests) };
+  return { screenshots: shots, reports: n(reports), sessions: n(sessions), requests: n(requests), reading: n(reading) };
 }
 
 /**

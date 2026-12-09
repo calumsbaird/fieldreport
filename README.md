@@ -39,6 +39,7 @@ Then `wrangler d1 migrations apply fieldreport --remote` and `npx fieldreport ch
 | 0 | `withFieldreport` only | Request counts per minute, path, status and country (no IPs, no cookies); `/privacy`; ops stats |
 | 1 | the script tag | Feedback button (bug, idea, feedback), optional screenshot, crash capture (errors, rejections, stalls, lost WebGL), visit telemetry, Web Vitals, "Your reports" threads, consent banner |
 | 2 | `init({ getState, plugins })`, `fr.span()` | App state on reports, plugin context, time per subsystem |
+| Opt-in | `edits.enabled`, `collect.visit`, `collect.reading`, `snapshot.enabled` | Suggested edits (select text, change it, send), the visit behind each report, reading depth per section, a copy of the page on reports from text pages (R2) |
 | Server | the cron | Health rules (per visit and field-wide), rollout watch with auto-rollback, retention deletes, triage webhook |
 | CLI | `npx fieldreport rollout deploy` | Gradual deploy: upload, smoke at 0%, staged traffic with error-rate gate, automatic revert ([docs/rollout.md](docs/rollout.md)) |
 
@@ -78,21 +79,35 @@ Plugins: `{ name, context?(), screenshot?(), onCrash?(cause, message), setup?(ap
 ## Worker hooks
 
 `withFieldreport(config, worker, hooks)` or `createFieldreport(config, hooks)`:
-`rules: [{ id, label, check(doc) }]` (extra health rules on visit telemetry), `onReport(report, env)`, `db(env)`, `bucket(env)`, `build(env)`, `onError(e)`.
+`rules: [{ id, label, check(doc) }]` (extra health rules on visit telemetry), `onReport(report, env)`, `db(env)`, `bucket(env)`, `build(env)`, `onError(e)`,
+`owner(request, env)` (true for the owner's devices: left out of counts, health and reading), `visit(request, env, { app, kind, path })` (the site's own
+analytics for this visit, any small JSON, stored with each report as `analytics`).
+
+## Many sites, one inbox
+
+Bind the same D1 database in every site's Worker; each row carries `app`. An ops-only Worker shows them all:
+
+```js
+export default withFieldreport({ app: "ops", preset: "minimal", privacy: { page: false }, ui: { button: false },
+  ops: { path: "/", apps: "*", accessTeam: "https://<team>.cloudflareaccess.com", accessAud: "<aud>" },
+  owner: { cookie: "fr_owner", domain: ".example.com" } });
+```
+
+"This browser" on the ops page sets the owner cookie for every subdomain, signed with `FR_OWNER_SECRET` (set the same secret on each site).
 
 ## Routes (under `base`, default `/fr`)
 
 | Route | Who | |
 |---|---|---|
 | `GET client.js`, `GET config.json`, `GET health` | anyone | client, this visitor's resolved config, liveness |
-| `POST report`, `POST tel`, `POST my-data` | same origin | reports, visit telemetry, export or delete this browser's data |
+| `POST report`, `POST tel`, `POST read`, `POST my-data` | same origin | reports (and suggested edits), visit telemetry, reading depth, export or delete this browser's data |
 | `GET/POST reports/<id>/thread` | the reporting device (`X-Thread-Key`) | read the thread, reply, reopen |
 | `POST agent/report` | `Bearer FR_AGENT_TOKEN` | reports from agents and bots (`source = agent:<name>`), cross-origin allowed |
 | `GET admin/reports[?kind&source&since]`, `GET admin/reports/<id>[/shot]`, `POST admin/reports/<id>/events`, `POST admin/erase` | `Bearer FR_ADMIN_TOKEN` or Access | triage: list, read, set stage and reply, erase a device |
-| `ops`, `ops/r/<id>`, `ops/stats` | Cloudflare Access (`ops.accessTeam`, `ops.accessAud`) | server-rendered dashboard |
+| `ops`, `ops/r/<id>`, `ops/stats`, `ops/reading`, `ops/owner` | Cloudflare Access (`ops.accessTeam`, `ops.accessAud`) | server-rendered dashboard |
 | `/privacy` | anyone | generated policy page (`privacy.page`, or `false`) |
 
-Secrets (all optional): `FR_ADMIN_TOKEN`, `FR_AGENT_TOKEN`, `FR_NOTIFY_URL` + `FR_NOTIFY_TOKEN` (webhook on new reports,
+Secrets (all optional): `FR_ADMIN_TOKEN`, `FR_OWNER_SECRET` (signs the owner cookie), `FR_AGENT_TOKEN`, `FR_NOTIFY_URL` + `FR_NOTIFY_TOKEN` (webhook on new reports,
 ids only, debounced), `CF_API_TOKEN` + `CF_ACCOUNT_ID` (auto-rollback; Workers Scripts Edit).
 
 ## Develop

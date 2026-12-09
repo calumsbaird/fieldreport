@@ -23,7 +23,7 @@ Any single field can be overridden. The preset is a starting point, not a cage.
 | Page requests | path, status, timing, country, device class. No cookies, no IP | no |
 | Reports you send | your text, the page and build, the listed context | no (you sent it) |
 | Crash reports | script errors and stalls, with page, build and browser type | no |
-| Screenshots | only when you tick the box, or on a crash with `max` | no |
+| Screenshots | only when you tick the box, or on a crash with `max`. On text pages, a copy of the page instead, without scripts or anything typed into forms | no |
 | Session telemetry | frame rate, load times, memory and errors, one record per visit | yes |
 | Device id | a random id kept in the browser, not derived from the device | yes |
 | App state | a small snapshot the site chooses | no |

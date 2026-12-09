@@ -1,11 +1,12 @@
-// fieldreport browser client: feedback button and dialog, crash capture, visit telemetry, perf spans, consent banner and
-// the reporter's threads. One dependency-free ES module (no imports), so the Worker can also serve it at {base}/client.js.
+// fieldreport browser client: feedback button and dialog, suggested edits, crash capture, visit telemetry, reading depth,
+// perf spans, consent banner and the reporter's threads. One dependency-free ES module (no imports), so the Worker can also serve it at {base}/client.js.
 //
 //   import { init } from "fieldreport/client";          // or: const { init } = await import("/fr/client.js");
 //   const fr = init({ build: "abc123", getState: () => ({ view }) });
 //   fr.open();                       // open the dialog from your own UI
 //   fr.span("physics", () => step()); fr.time("render", ms);   // per-subsystem timings (perf category)
 //   fr.ready(); fr.mark("tiles");    // load stages
+//   fr.suggestEdit();                // the edit dialog for the current selection (config.edits)
 //
 // What is collected is decided by the site's config on the server ({base}/config.json, resolved for this visitor's region
 // and consent). This module never sends a category the server did not allow, and the server drops it anyway.
@@ -17,6 +18,45 @@ const now = () => Math.round(performance.now());
 const safe = (f, d) => { try { return f(); } catch { return d; } };
 const clip = (v, n) => String(v ?? "").slice(0, n);
 const store = { get: (k) => safe(() => JSON.parse(localStorage.getItem(k) || "null"), null), set: (k, v) => safe(() => localStorage.setItem(k, JSON.stringify(v)), null) };
+const tab = { get: (k) => safe(() => JSON.parse(sessionStorage.getItem(k) || "null"), null), set: (k, v) => safe(() => sessionStorage.setItem(k, JSON.stringify(v)), null) };
+const slug = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+
+/**
+ * A copy of the page as the reader sees it, for a report (config.snapshot): the live DOM serialised with scripts, event
+ * handlers, form entries, iframes, fieldreport's own UI and [data-fr-private] elements removed. A <base> keeps the site's
+ * styles and images loading, and #fr-view marks where the reader had scrolled to. Returns "" when over maxBytes.
+ */
+export function pageSnapshot(doc = document, { maxBytes = 2 * 1024 * 1024, scrollY: sy = 0, href = doc.location?.href || "" } = {}) {
+  const root = doc.documentElement.cloneNode(true);
+  // canvases don't clone their pixels: swap each for its image where the browser allows it
+  const live = [...doc.querySelectorAll("canvas")], copies = [...root.querySelectorAll("canvas")];
+  copies.forEach((c, i) => { const url = safe(() => live[i].toDataURL("image/jpeg", 0.6), ""); if (url && url.length < 300000) { const img = doc.createElement("img"); img.src = url; img.setAttribute("style", c.getAttribute("style") || ""); img.width = live[i].clientWidth || live[i].width; c.replaceWith(img); } });
+  root.querySelectorAll("script, noscript, iframe, object, embed, template, .fr-root, [data-fr-private], link[rel=preload], link[rel=modulepreload], link[rel=prefetch], base").forEach((n) => n.remove());
+  for (const n of root.querySelectorAll("*")) {
+    for (const a of [...n.attributes]) if (/^on/i.test(a.name) || (/^(href|src|action|formaction|xlink:href)$/i.test(a.name) && /^\s*javascript:/i.test(a.value))) n.removeAttribute(a.name);
+    if (n.tagName === "INPUT") { const t = (n.getAttribute("type") || "text").toLowerCase(); if (!["submit", "button", "reset", "image"].includes(t)) n.removeAttribute("value"); n.removeAttribute("checked"); }
+    else if (n.tagName === "TEXTAREA") n.textContent = "";
+    else if (n.tagName === "OPTION") n.removeAttribute("selected");
+  }
+  const head = root.querySelector("head") || root.insertBefore(doc.createElement("head"), root.firstChild);
+  const base = doc.createElement("base"); base.href = href; head.insertBefore(base, head.firstChild);
+  const body = root.querySelector("body");
+  if (body) { const mark = doc.createElement("div"); mark.id = "fr-view"; mark.setAttribute("style", `position:absolute;left:0;top:${Math.max(0, Math.round(sy))}px;width:1px;height:1px`); body.appendChild(mark); }
+  const html = "<!doctype html>\n" + root.outerHTML;
+  return html.length <= maxBytes ? html : "";
+}
+
+/** Sections of a page for reading depth: one per heading matching `sel` inside `root`, plus "top" for what comes before. */
+export function readingSections(root, sel) {
+  const hs = [...root.querySelectorAll(sel)].filter((h) => !h.closest(".fr-root")).slice(0, 59);
+  const used = new Set();
+  return hs.map((h, i) => {
+    let key = (/^[\w-]{1,60}$/.test(h.id) ? h.id : slug(h.textContent) || `s${i + 1}`).slice(0, 60);
+    while (used.has(key)) key = `${key.slice(0, 55)}-${i}`;
+    used.add(key);
+    return { key, label: clip(h.textContent.trim().replace(/\s+/g, " "), 80), ord: i + 1, el: h };
+  });
+}
 
 export const ICONS = {
   beetle: `<ellipse cx="12" cy="14" rx="4.6" ry="5.6"/><path d="M9.6 9.2a2.4 2.4 0 0 1 4.8 0"/><path d="M12 9.5v10"/><path d="M10.6 6.6 9.2 4.6M13.4 6.6l1.4-2"/><path d="M7.5 12.2 5 11M7.4 15.4H4.6M8.2 18.4 6.2 20M16.5 12.2 19 11M16.6 15.4h2.8M15.8 18.4l2 1.6"/>`,
@@ -205,6 +245,62 @@ export function init(o = {}) {
   const early = () => setTimeout(() => flushTel(false), 3000);
   if (document.readyState === "complete") early(); else window.addEventListener("load", early, { once: true });
 
+  // ---- this visit's pages (visit category): kept in sessionStorage for this tab, sent only with a report ----
+  const pageStart = Date.now();
+  let maxDepth = 0;
+  const depthNow = () => { const h = Math.max(document.documentElement.scrollHeight, 1); return Math.min(100, Math.round(((scrollY + innerHeight) / h) * 100)); };
+  const onScrollDepth = () => { maxDepth = Math.max(maxDepth, depthNow()); };
+  addEventListener("scroll", onScrollDepth, { passive: true });
+  function visitTrail(save) {
+    const v = tab.get("fr.visit") || { start: Date.now(), entry: location.pathname, referrer: "", pages: [] };
+    if (!v.pages.length) { const r = safe(() => new URL(document.referrer), null); v.referrer = r && r.host !== location.host ? r.host : ""; }
+    let cur = v.pages.find((p) => p.at === pageStart);
+    if (!cur) { cur = { path: location.pathname, at: pageStart, depth: 0 }; v.pages.push(cur); v.pages = v.pages.slice(-30); }
+    cur.depth = Math.max(cur.depth, maxDepth, depthNow());
+    if (save) tab.set("fr.visit", v);
+    return { entry: v.entry, referrer: v.referrer, pages: v.pages.map((p) => ({ path: p.path, s: Math.round((p.at - v.start) / 1000), depth: p.depth })) };
+  }
+  cfgP.then(() => { if (allow("visit")) visitTrail(true); });
+
+  // ---- reading depth (reading category): seconds per section and the furthest point, sent as increments on hide ----
+  let reading = null;
+  function startReading() {
+    const rc = cfg?.reading || { root: "main, article", sections: "h2, h3" };
+    const rootEl = safe(() => document.querySelector(rc.root), null) || document.body;
+    const secs = readingSections(rootEl, rc.sections || "h2, h3");
+    const top = { key: "top", label: "Opening", ord: 0, el: null };
+    reading = { all: [top, ...secs], ms: new Map(), seen: new Set(), sentSeen: new Set(), sentDepth: 0, sentMs: 0, total: 0, first: true, timer: 0 };
+    const step = () => {
+      if (document.visibilityState !== "visible") return;
+      const line = innerHeight * 0.4;
+      let cur = top;
+      for (const sct of secs) { const r = sct.el.getBoundingClientRect(); if (r.top < innerHeight) reading.seen.add(sct.key); if (r.top <= line) cur = sct; }
+      if (scrollY < 1 || cur === top) reading.seen.add("top");
+      reading.ms.set(cur.key, (reading.ms.get(cur.key) || 0) + 1000); reading.total += 1000;
+      onScrollDepth();
+    };
+    reading.timer = setInterval(step, 1000);
+    step();
+  }
+  function flushReading() {
+    if (!reading || !allow("reading") || !web) return;
+    const depth = Math.max(maxDepth, depthNow());
+    const sections = reading.all.map((x) => {
+      const ms = reading.ms.get(x.key) || 0, reached = reading.seen.has(x.key) && !reading.sentSeen.has(x.key);
+      return { key: x.key, label: x.label, ord: x.ord, ms, reached };
+    }).filter((x) => reading.first || x.ms || x.reached);
+    const doc = { path: location.pathname, first: reading.first, depth: depth - reading.sentDepth, ms: reading.total - reading.sentMs, sections, webdriver: !!navigator.webdriver };
+    if (!doc.first && !doc.depth && !doc.ms && !sections.length) return;
+    reading.first = false; reading.sentDepth = depth; reading.sentMs = reading.total; reading.ms.clear();
+    for (const x of sections) if (x.reached) reading.sentSeen.add(x.key);
+    send("/read", doc, true);
+  }
+  cfgP.then(() => { if (allow("reading")) { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startReading, { once: true }); else startReading(); } });
+  const onHideRead = () => { if (document.visibilityState === "hidden") { flushReading(); if (allow("visit")) visitTrail(true); } };
+  const onPageHideRead = () => { flushReading(); if (allow("visit")) visitTrail(true); };
+  document.addEventListener("visibilitychange", onHideRead);
+  window.addEventListener("pagehide", onPageHideRead);
+
   // ---- screenshot ----
   function scaled(src) {
     const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
@@ -266,7 +362,11 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
 .fr-reply button{border:1px solid var(--fr-line);border-radius:8px;background:transparent;color:inherit;padding:0 10px;cursor:pointer;font:500 12px/1 var(--fr-font)}
 .fr-consent{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:2147483002;width:min(560px,calc(100% - 24px));background:var(--fr-bg);color:var(--fr-fg);
  border:1px solid var(--fr-line);border-radius:var(--fr-radius);box-shadow:var(--fr-shadow);padding:14px 16px;font-size:13px}
-.fr-consent p{margin:0 0 10px}.fr-consent .fr-acts{margin-top:0}`;
+.fr-consent p{margin:0 0 10px}.fr-consent .fr-acts{margin-top:0}
+.fr-pill{position:absolute;z-index:2147483000;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px;border-radius:999px;border:1px solid var(--fr-line);background:var(--fr-bg);color:var(--fr-fg);
+ box-shadow:0 4px 16px rgba(0,0,0,.16);font:600 13px/1 var(--fr-font);cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.fr-dlg>.fr-sub{margin:-4px 0 8px}.fr-before{margin:0 0 8px;padding:8px 10px;border-radius:10px;background:var(--fr-chip);font-size:13px;color:var(--fr-sub);max-height:7.5em;overflow:auto;white-space:pre-wrap}
+.fr-note{display:block;width:100%;min-height:36px;margin-top:8px;border-radius:10px;border:1px solid var(--fr-line);background:transparent;color:inherit;padding:0 10px;font:16px/1.4 var(--fr-font)}`;
   };
   const theme = (u) => (u.theme === "light" || u.theme === "dark" ? u.theme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   function mount() {
@@ -329,6 +429,8 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     const u = ui();
     root.dataset.theme = theme(u);
     const shotP = allow("screenshot") ? takeShot() : Promise.resolve(null);
+    // no canvas to grab: offer a copy of the page instead (config.snapshot), taken now so it shows what they were looking at
+    const snapP = shotP.then((s) => (!s && allow("screenshot") && cfg.snapshot && web ? safe(() => pageSnapshot(document, { maxBytes: cfg.snapshot.maxBytes, scrollY }), "") : ""));
     const back = el("div", "fr-back"); dialog = back;
     const dlg = el("div", "fr-dlg"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-label", u.title);
     const h = el("h2"); h.innerHTML = svg(u.icon, 18); h.appendChild(document.createTextNode(u.title)); dlg.appendChild(h);
@@ -350,6 +452,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (allow("screenshot")) { dlg.append(row, img); }
     const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
     const sent = ["your text", "the page and build", "browser type and screen size", "recent errors and performance numbers"];
+    if (allow("visit")) sent.push("the pages you opened in this tab");
     if (allow("state")) sent.push("the app's current state");
     if (allow("device")) sent.push("a random id for this browser");
     what.appendChild(el("div", "", sent.join(", ") + "."));
@@ -366,13 +469,19 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     back.addEventListener("click", (e) => { if (e.target === back) close(); });
     cancel.addEventListener("click", close);
     let shot = null;
-    shotP.then((s) => { shot = s; if (s) { img.src = s; cb.disabled = false; img.hidden = false; } else lab.lastChild.textContent = " No screenshot available"; });
+    let snap = "";
+    Promise.all([shotP, snapP]).then(([s, p]) => {
+      shot = s; snap = p;
+      if (s) { img.src = s; cb.disabled = false; img.hidden = false; }
+      else if (p) { cb.disabled = false; lab.lastChild.textContent = " Attach a copy of this page"; }
+      else lab.lastChild.textContent = " No screenshot available";
+    });
     cb.addEventListener("change", () => { img.hidden = !cb.checked || !shot; });
     send.addEventListener("click", async () => {
       const text = ta.value.trim();
       if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
-      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null });
+      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "" });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(close, 900); }
       else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
     });
@@ -382,16 +491,97 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
   }
 
   /** Sends a report; resolves the server's answer ({ok, id}) or false. */
-  async function report(text, { kind = "bug", screenshot = null, rating, question, extra } = {}) {
+  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "" } = {}) {
     await cfgP;
     const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: deviceId(), path: location.pathname, state: state(), plugins: pluginContext(), context: { ...context(), ...(extra || {}) } };
     if (rating != null) doc.rating = rating;
     if (question) doc.question = clip(question, 300);
+    if (allow("visit")) doc.visit = visitTrail(true);
+    if (kind === "edit" && edit) doc.edit = edit;
     if (screenshot && allow("screenshot")) doc.screenshot = screenshot;
+    if (snapshot && allow("screenshot") && cfg.snapshot) doc.snapshot = snapshot;
     if (kind !== "crash") doc.threadKey = threads.newKey();
     const r = await send("/report", doc, false);
     if (r && r.ok !== false && doc.threadKey && web && r.thread) threads.remember(r.id || doc.id, doc.threadKey, text, kind);
     return r && r.ok !== false ? r : false;
+  }
+
+  // ---- suggested edits (config.edits): select text, change it, send it as a report of kind "edit" ----
+  let pill = null, picked = null;
+  const hidePill = () => { pill?.remove(); pill = null; };
+  function selectionInfo() {
+    const ec = cfg?.edits; if (!ec) return null;
+    const sel = getSelection(); if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const text = sel.toString().trim(); if (text.length < 2 || text.length > (ec.maxChars || 2000)) return null;
+    const range = sel.getRangeAt(0), node = range.commonAncestorContainer, elx = node.nodeType === 1 ? node : node.parentElement;
+    if (!elx || elx.closest(".fr-root, input, textarea, [contenteditable=''], [contenteditable=true], pre, code, nav, button")) return null;
+    const scope = safe(() => elx.closest(ec.selector || "main, article"), null); if (!scope) return null;
+    const block = elx.closest("p, li, td, th, blockquote, figcaption, h1, h2, h3, h4, h5, h6, dd, dt") || elx;
+    let heading = null;
+    const hs = [...scope.querySelectorAll("h1, h2, h3, h4")];
+    for (const h of hs) if (h === block || h.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING) heading = h;
+    return { text, rect: range.getBoundingClientRect(), context: clip(block.textContent.trim().replace(/\s+/g, " "), 1500), heading: heading ? clip(heading.textContent.trim(), 200) : "", anchor: heading?.id ? clip(heading.id, 100) : "" };
+  }
+  const onSelect = () => setTimeout(() => {
+    if (dialog) return;
+    const info = selectionInfo();
+    if (!info) { hidePill(); return; }
+    picked = info; mount(); root.dataset.theme = theme(ui());
+    if (!pill) {
+      pill = el("button", "fr-pill"); pill.type = "button"; pill.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>`;
+      pill.append(document.createTextNode("Suggest edit"));
+      for (const ev of ["pointerdown", "mousedown", "touchstart"]) pill.addEventListener(ev, (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+      pill.addEventListener("click", (e) => { e.stopPropagation(); const p = picked; hidePill(); suggestEdit(p); });
+      root.appendChild(pill);
+    }
+    // below the selection (phones show their own menu above it), kept inside the viewport
+    const r = info.rect, w = 128;
+    pill.style.left = `${Math.round(Math.min(Math.max(8, r.left + r.width / 2 - w / 2), innerWidth - w - 8) + scrollX)}px`;
+    pill.style.top = `${Math.round((r.bottom + 44 > innerHeight ? r.top - 44 : r.bottom + 10) + scrollY)}px`;
+  }, 0);
+  document.addEventListener("selectionchange", onSelect);
+
+  /** The edit dialog for a selection (default: the current one). Resolves when it closes. */
+  async function suggestEdit(info) {
+    await cfgP;
+    if (!cfg.edits || dialog) return false;
+    info = info || selectionInfo();
+    if (!info) return false;
+    mount();
+    const u = ui();
+    root.dataset.theme = theme(u);
+    const back = el("div", "fr-back"); dialog = back;
+    const dlg = el("div", "fr-dlg"); dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true"); dlg.setAttribute("aria-label", "Suggest an edit");
+    dlg.appendChild(el("h2", "", "Suggest an edit"));
+    if (info.heading) dlg.appendChild(el("div", "fr-sub", `Under “${info.heading}”`));
+    const before = el("div", "fr-before", info.text); before.setAttribute("aria-label", "Original text");
+    const ta = el("textarea"); ta.value = info.text; ta.maxLength = cfg.edits.maxChars || 2000; ta.setAttribute("aria-label", "Your version");
+    const note = el("input", "fr-note"); note.placeholder = "Why? (optional)"; note.maxLength = 500;
+    const msg = el("div", "fr-msg"); msg.setAttribute("role", "status");
+    const acts = el("div", "fr-acts"), cancel = el("button", "", "Cancel"), send = el("button", "fr-send", "Send edit"); cancel.type = send.type = "button"; acts.append(cancel, send);
+    const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
+    what.appendChild(el("div", "", "The text before and after, the paragraph it's in, the page and build" + (allow("visit") ? ", and the pages you opened in this tab" : "") + ". Nothing changes on the page until the owner accepts it."));
+    dlg.append(before, ta, note, what, msg, acts); back.appendChild(dlg);
+    for (const ev of ["keydown", "keyup", "keypress", "pointerdown", "touchstart", "mousedown", "wheel"]) back.addEventListener(ev, (e) => e.stopPropagation(), { passive: ev !== "keydown" });
+    let done;
+    const closed = new Promise((r) => { done = r; });
+    const close = (v) => { back.remove(); dialog = null; document.removeEventListener("keydown", escK, true); done(v); };
+    const escK = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(false); } };
+    document.addEventListener("keydown", escK, true);
+    back.addEventListener("click", (e) => { if (e.target === back) close(false); });
+    cancel.addEventListener("click", () => close(false));
+    send.addEventListener("click", async () => {
+      const after = ta.value;
+      if (after.trim() === info.text.trim()) { msg.textContent = "Change the text first."; ta.focus(); return; }
+      send.disabled = true; msg.textContent = "Sending…";
+      const text = note.value.trim() || clip(`“${info.text}” → “${after}”`, 300);
+      const ok = await report(text, { kind: "edit", edit: { before: info.text, after, context: info.context, heading: info.heading, anchor: info.anchor } });
+      if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(() => close(ok), 900); }
+      else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
+    });
+    root.appendChild(back);
+    setTimeout(() => { ta.focus(); ta.select(); }, 0);
+    return closed;
   }
 
   // ---- consent ----
@@ -426,7 +616,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
   if (document.body) start(); else document.addEventListener("DOMContentLoaded", start, { once: true });
 
   const api = {
-    sessionId, loaded: cfgP, open, report, consent,
+    sessionId, loaded: cfgP, open, report, consent, suggestEdit,
     get config() { return cfg; },
     /** Marks the app usable (load.readyMs, once). */
     ready() { if (rec.load.readyMs == null) { rec.load.readyMs = now(); rec.stages.push(["ready", rec.load.readyMs]); } },
@@ -444,6 +634,8 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       for (const p of [...pendingLost]) p.end(); observers.forEach((x) => x.disconnect()); cancelAnimationFrame(raf);
       document.removeEventListener("pointerdown", onTap, true); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", markHidden); window.removeEventListener("pagehide", markHidden); window.removeEventListener("pageshow", markHidden); document.removeEventListener("keydown", onKey);
+      document.removeEventListener("selectionchange", onSelect); removeEventListener("scroll", onScrollDepth); document.removeEventListener("visibilitychange", onHideRead); window.removeEventListener("pagehide", onPageHideRead);
+      if (reading) clearInterval(reading.timer); hidePill();
       root?.remove(); root = null; window.__fieldreport = undefined;
     },
   };

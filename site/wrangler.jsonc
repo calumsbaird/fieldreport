@@ -1,10 +1,17 @@
 {
-  // The fieldreport project site: static pages built from site/pages and ../MISSION.md.
-  // Deploy: npm ci && npm run build && npx wrangler deploy (from site/).
+  // fieldreport.csbaird.com: the project site, running on fieldreport itself (src/worker.js).
+  // Deploy from site/: npm ci && npm run build && npx wrangler deploy (Workers Builds does this on each merge to main)
   "name": "fieldreport-site",
+  "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "workers_dev": false,
   "preview_urls": false,
-  "assets": { "directory": "./dist", "html_handling": "auto-trailing-slash", "not_found_handling": "none" },
-  "routes": [{ "pattern": "fieldreport.csbaird.com", "custom_domain": true }]
+  "assets": { "directory": "./dist", "binding": "ASSETS", "html_handling": "auto-trailing-slash", "not_found_handling": "none", "run_worker_first": true },
+  "routes": [{ "pattern": "fieldreport.csbaird.com", "custom_domain": true }],
+  // the shared fieldreport database: every site's rows carry their app name
+  "d1_databases": [{ "binding": "FR_DB", "database_name": "fieldreport", "database_id": "8168994f-4ea6-4f8b-aad9-1baefc15de8a", "migrations_dir": "../migrations" }],
+  // screenshots and page copies (R2), deleted by retention with their reports
+  "r2_buckets": [{ "binding": "FR_BUCKET", "bucket_name": "fieldreport" }],
+  "triggers": { "crons": ["17 * * * *"] },
+  "version_metadata": { "binding": "CF_VERSION_METADATA" }
 }
