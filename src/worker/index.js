@@ -12,8 +12,8 @@
 //
 // hooks (code, kept out of the plain-data config): { rules: [{ id, label, check(doc) }], onReport(report, env),
 //   db(env), bucket(env), build(env), owner(request, env) -> bool (the owner's devices), visit(request, env, info) -> JSON
-//   (the site's own analytics for this visit, stored with each report) }.
-// Bindings: FR_DB (D1), optional FR_BUCKET (R2). Secrets: FR_ADMIN_TOKEN, FR_AGENT_TOKEN, FR_NOTIFY_URL/TOKEN, CF_API_TOKEN, CF_ACCOUNT_ID.
+//   (the site's own analytics for this visit, stored with each report), fetch (outgoing fetch: Turnstile checks; tests) }.
+// Bindings: FR_DB (D1), optional FR_BUCKET (R2). Secrets: FR_ADMIN_TOKEN, FR_AGENT_TOKEN, FR_NOTIFY_URL/TOKEN, CF_API_TOKEN, CF_ACCOUNT_ID, FR_GUARD_SALT, FR_TURNSTILE_SECRET.
 import { defineConfig, clientConfig } from "../config.js";
 import { json, err, nowIso, bearer, safeEqual, country } from "./http.js";
 import { bindings, deleteShots } from "./store.js";
@@ -24,6 +24,7 @@ import { verifyAccess } from "./access.js";
 import { shouldLog, logRequest } from "./requests.js";
 import { fieldHealth } from "./health.js";
 import { runWatch } from "./watch.js";
+import { expireCounts } from "./guard.js";
 import CLIENT_SOURCE from "./client-source.js";
 
 export { defineConfig } from "../config.js";
@@ -79,7 +80,8 @@ export function createFieldreport(config, hooks = {}) {
   async function scheduled(controller, env, ctx, { nowMs = Date.now(), fetchImpl } = {}) {
     const b = bindings(env, hooks);
     const out = {};
-    for (const [k, f] of [["retention", () => retention(b, cfg, nowMs)], ["health", () => fieldHealth(env, b, cfg, nowMs)], ["watch", () => runWatch(env, b, cfg, { nowMs, fetchImpl })]]) {
+    for (const [k, f] of [["retention", () => retention(b, cfg, nowMs)], ["health", () => fieldHealth(env, b, cfg, nowMs)], ["watch", () => runWatch(env, b, cfg, { nowMs, fetchImpl })],
+      ...(cfg.guard.enabled ? [["counts", () => expireCounts(b.db, nowMs)]] : [])]) {
       try { out[k] = await f(); } catch (e) { out[k] = { error: String(e?.message || e).slice(0, 200) }; }
     }
     return out;

@@ -4,6 +4,7 @@ import { json, err, str, num, idOk, keyOk, nowIso, sameOrigin, readJson, sha256H
 import { putShot, putSnapshot, getShot, thread, addEvent, STAGES, deleteShots } from "./store.js";
 import { notify } from "./notify.js";
 import { healthOnTel } from "./health.js";
+import { hourly, daily, storageFits, personCheck } from "./guard.js";
 
 const SHOT_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const PEOPLE = new Set(["bug", "feature", "feedback", "survey", "edit", "comment"]);
@@ -43,7 +44,18 @@ export async function isOwner(cfg, request, env, hooks = {}) {
   if (typeof secret === "string" && secret) return safeEqual(v, await ownerToken(secret));
   return v === "1";
 }
-const visitorOf = async (cfg, request, env, hooks) => { const v = visitor(cfg, request); v.owner = await isOwner(cfg, request, env, hooks); return v; };
+/** The owner, proven: by hooks.owner or a cookie signed with the owner secret. A bare "1" cookie can be copied by anyone,
+ *  so it marks the owner's rows but never lets a request past the guard. */
+export async function isTrustedOwner(cfg, request, env, hooks = {}) {
+  const signed = !!hooks.owner || (typeof env?.[cfg.owner.secretEnv] === "string" && !!env[cfg.owner.secretEnv]);
+  return signed && (await isOwner(cfg, request, env, hooks));
+}
+const visitorOf = async (cfg, request, env, hooks) => {
+  const v = visitor(cfg, request);
+  v.owner = await isOwner(cfg, request, env, hooks);
+  v.trusted = v.owner && (!!hooks.owner || (typeof env?.[cfg.owner.secretEnv] === "string" && !!env[cfg.owner.secretEnv]));
+  return v;
+};
 
 // Shallow copy of an object keeping only finite numbers (and null), at most `max` keys with short names.
 function numsOnly(o, max = 20) {
@@ -70,6 +82,20 @@ function visitOf(v) {
   return { entry: str(v.entry, 300), referrer: str(v.referrer, 100).replace(/[^\w.:-]/g, ""), pages };
 }
 
+/** Load timing (config.timing): the load's phases, Server-Timing entries and the slowest files. Numbers and paths only. */
+export function timingOf(t, max = 8) {
+  if (!t || typeof t !== "object") return undefined;
+  const out = { nav: numsOnly(t.nav, 30) };
+  if (Array.isArray(t.server)) out.server = t.server.slice(0, 12).filter((x) => x && typeof x === "object").map((x) => ({ name: str(x.name, 40), ms: num(x.ms), desc: str(x.desc, 80) }));
+  const r = t.resources;
+  if (r && typeof r === "object") {
+    out.resources = { n: num(r.n), kb: num(r.kb), byType: numsOnly(r.byType, 12) };
+    if (Array.isArray(r.slow)) out.resources.slow = r.slow.slice(0, Math.min(max, 30)).filter((x) => x && typeof x === "object")
+      .map((x) => ({ path: str(x.path, 160).replace(/[?#].*$/, ""), type: str(x.type, 20), ms: num(x.ms), start: num(x.start), kb: num(x.kb), cached: x.cached === true }));
+  }
+  return out;
+}
+
 /** A suggested edit: the text before and after, the block it sits in and the nearest heading. */
 function editOf(e, max) {
   if (!e || typeof e !== "object") return undefined;
@@ -93,6 +119,7 @@ export function filterDoc(d, allow, cfg) {
   if (allow.telemetry) {
     keep.load = numsOnly(ctx.load);
     for (const k of ["fps", "memory", "longTasks", "vitals"]) keep[k] = numsOnly(ctx[k]);
+    if (cfg?.timing?.enabled) keep.timing = timingOf(ctx.timing, cfg.timing.resources);
   }
   if (allow.perf && ctx.spans && typeof ctx.spans === "object") keep.spans = Object.fromEntries(Object.entries(ctx.spans).slice(0, 50).map(([k, v]) => [str(k, 40), numsOnly(v)]));
   if (allow.perf) keep.gpu = numsOnly(ctx.gpu, 50);
@@ -142,11 +169,14 @@ async function storeReport(b, cfg, { snapshot = null, id, app, kind, source, bui
 /** POST {base}/report: a report from the page (bug, feature, feedback, survey, crash). */
 async function postReport(request, env, b, cfg, hooks, ctx) {
   const v = await visitorOf(cfg, request, env, hooks);
+  const limited = await hourly(b, cfg, env, request, "report", v.trusted);
+  if (limited) return limited;
   const r = await readJson(request, cfg.limits.report + (cfg.snapshot.enabled ? cfg.snapshot.maxBytes : 0));
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
   const kind = CLIENT_KINDS.has(d.kind) ? d.kind : "bug";
   if (kind === "crash" ? !v.allow.crashes : !v.allow.reports) return json({ ok: true, stored: false, reason: "not collected by this site's policy" });
+  if (PEOPLE.has(kind)) { const no = await personCheck(cfg, env, request, d, v.trusted, hooks.fetch); if (no) return no; }
   // what this report may carry: the site's mode per detail, and the boxes the reader ticked
   const picked = Array.isArray(d.details) ? d.details.filter((k) => DETAILS.includes(k)) : [];
   const allow = reportAllow(v.allow, v.optIn, picked, PEOPLE.has(kind));
@@ -182,11 +212,17 @@ async function postReport(request, env, b, cfg, hooks, ctx) {
   const id = clientId(d.id);
   const exists = await b.db.prepare("SELECT id FROM fr_reports WHERE id = ?1").bind(id).first();
   if (exists) return json({ ok: true, id, dup: true }); // a retried send
+  const capped = await daily(b, cfg, kind, v.trusted);
+  if (capped) return capped;
+  // over today's storage cap, the report is kept without its images
+  const dropped = (shotUrl || snapshot) && !(await storageFits(b, cfg, (shotUrl?.length || 0) * 0.75 + (snapshot?.length || 0), v.trusted));
+  if (dropped) { shotUrl = null; snapshot = null; }
   const build = str(d.build, 64);
   const fingerprint = kind === "crash" ? await crashFingerprint(build, text, d.stack) : "";
   const threadHash = PEOPLE.has(kind) && keyOk(d.threadKey) ? await sha256Hex(d.threadKey) : "";
   const doc = filterDoc(d, allow, cfg);
   if (picked.length) doc.details = picked;
+  if (dropped) doc.dropped = "screenshot and page copy: over today's storage cap";
   if (hooks.visit) {
     // the site's own analytics for this visit (G9): any small JSON the hook returns, stored with the report
     try { const a = await hooks.visit(request, env, { app: cfg.app, kind, path: str(d.path, 300) }); if (a != null) doc.analytics = JSON.stringify(a).length <= 8192 ? a : { truncated: true }; } catch { /* a hook never fails a report */ }
@@ -211,6 +247,8 @@ async function afterReport(env, b, cfg, hooks, report) {
 async function postTel(request, env, b, cfg, hooks, ctx) {
   const v = await visitorOf(cfg, request, env, hooks);
   if (!background(v.allow.telemetry)) return json({ ok: true, stored: false }); // "report"/"on"/"off": only with a report
+  const limited = await hourly(b, cfg, env, request, "tel", v.trusted);
+  if (limited) return limited;
   const r = await readJson(request, cfg.limits.body);
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
@@ -238,6 +276,8 @@ async function postTel(request, env, b, cfg, hooks, ctx) {
 async function postRead(request, env, b, cfg, hooks) {
   const v = await visitorOf(cfg, request, env, hooks);
   if (!v.allow.reading) return json({ ok: true, stored: false });
+  const limited = await hourly(b, cfg, env, request, "read", v.trusted);
+  if (limited) return limited;
   const r = await readJson(request, 16 * 1024);
   if (r.error) return err(r.status, r.error);
   const d = r.doc;
@@ -258,11 +298,13 @@ async function postRead(request, env, b, cfg, hooks) {
 }
 
 /** GET/POST {base}/reports/<id>/thread: the reporting device (X-Thread-Key) reads its thread and replies. */
-async function threadRoute(request, env, b, cfg, ctx, id) {
+async function threadRoute(request, env, b, cfg, ctx, id, hooks = {}) {
   const row = idOk(id) ? await b.db.prepare("SELECT id, kind, text, created_at, thread_hash FROM fr_reports WHERE id = ?1 AND app = ?2").bind(id, cfg.app).first() : null;
   const key = request.headers.get("x-thread-key") || "";
   if (!row || !row.thread_hash || !keyOk(key) || !(await safeEqual(await sha256Hex(key), row.thread_hash))) return err(404, "not found");
   if (request.method === "POST") {
+    const limited = await hourly(b, cfg, env, request, "thread", await isTrustedOwner(cfg, request, env, hooks));
+    if (limited) return limited;
     const r = await readJson(request, 8 * 1024);
     if (r.error) return err(r.status, r.error);
     const text = str(r.doc.text, 2000).trim();
@@ -386,8 +428,8 @@ export async function apiRoute(request, env, ctx, b, cfg, hooks, sub, url, isAdm
   if (writes[sub] || th || sub === "my-data") {
     if (m !== "POST" && !(th && m === "GET")) return err(405, "method not allowed");
     if (m === "POST" && !sameOrigin(request, url)) return err(403, "cross-origin request refused");
-    if (th) return threadRoute(request, env, b, cfg, ctx, th[1]);
-    if (sub === "my-data") return myData(request, b, cfg);
+    if (th) return threadRoute(request, env, b, cfg, ctx, th[1], hooks);
+    if (sub === "my-data") return (await hourly(b, cfg, env, request, "myData", await isTrustedOwner(cfg, request, env, hooks))) || myData(request, b, cfg);
     return writes[sub](request, env, b, cfg, hooks, ctx);
   }
   return null;

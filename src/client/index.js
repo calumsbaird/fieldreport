@@ -157,6 +157,35 @@ export function init(o = {}) {
     const n = safe(() => performance.getEntriesByType("navigation")[0], null);
     if (n) { if (n.responseStart > 0) rec.load.ttfbMs = Math.round(n.responseStart); if (n.domContentLoadedEventEnd > 0) rec.load.domMs = Math.round(n.domContentLoadedEventEnd); if (n.loadEventEnd > 0) rec.load.loadMs = Math.round(n.loadEventEnd); }
   }
+  /** Load timing (config.timing): the load's phases, Server-Timing entries and the slowest files, paths only. */
+  function timingInfo() {
+    const n = safe(() => performance.getEntriesByType("navigation")[0], null);
+    const d = (a, b) => (a > 0 && b >= a ? Math.round(b - a) : 0);
+    const out = {};
+    if (n) {
+      out.nav = {
+        redirectMs: d(n.redirectStart, n.redirectEnd), dnsMs: d(n.domainLookupStart, n.domainLookupEnd), connectMs: d(n.connectStart, n.connectEnd),
+        tlsMs: n.secureConnectionStart > 0 ? d(n.secureConnectionStart, n.connectEnd) : 0, waitMs: d(n.requestStart, n.responseStart),
+        downloadMs: d(n.responseStart, n.responseEnd), ttfbMs: Math.round(n.responseStart || 0), domInteractiveMs: Math.round(n.domInteractive || 0),
+        domMs: Math.round(n.domContentLoadedEventEnd || 0), loadMs: Math.round(n.loadEventEnd || 0), workerMs: d(n.workerStart, n.fetchStart),
+        transferKB: Math.round((n.transferSize || 0) / 102.4) / 10, htmlKB: Math.round((n.decodedBodySize || 0) / 102.4) / 10,
+        reload: n.type === "reload" ? 1 : 0, backForward: n.type === "back_forward" ? 1 : 0,
+      };
+      const fcp = safe(() => performance.getEntriesByName("first-contentful-paint")[0], null);
+      if (fcp) out.nav.fcpMs = Math.round(fcp.startTime);
+      if (rec.vitals.lcpMs) out.nav.lcpMs = rec.vitals.lcpMs;
+      out.server = (n.serverTiming || []).slice(0, 12).map((x) => ({ name: clip(x.name, 40), ms: Math.round(x.duration * 10) / 10, desc: clip(x.description, 80) }));
+    }
+    const res = safe(() => performance.getEntriesByType("resource"), []).filter((r) => !/\/fr\/(tel|report|read)\b/.test(r.name));
+    const byType = {};
+    let kb = 0;
+    for (const r of res) { byType[clip(r.initiatorType || "other", 20)] = (byType[r.initiatorType || "other"] || 0) + 1; kb += (r.transferSize || 0) / 1024; }
+    const where = (u) => safe(() => { const x = new URL(u, location.href); return x.origin === location.origin ? x.pathname : x.host + x.pathname; }, "");
+    const slow = [...res].sort((a, b) => b.duration - a.duration).slice(0, cfg.timing.resources)
+      .map((r) => ({ path: clip(where(r.name), 160), type: clip(r.initiatorType, 20), ms: Math.round(r.duration), start: Math.round(r.startTime), kb: Math.round((r.transferSize || 0) / 102.4) / 10, cached: !r.transferSize && r.decodedBodySize > 0 }));
+    out.resources = { n: res.length, kb: Math.round(kb), byType, slow };
+    return out;
+  }
   function context() {
     summarise();
     const c = {
@@ -166,6 +195,7 @@ export function init(o = {}) {
       fps: { ...rec.fps, lowS: Math.round(rec.fps.lowS) }, memory: { ...rec.memory }, longTasks: { ...rec.longTasks }, vitals: { ...rec.vitals },
     };
     if (may("perf")) c.spans = Object.fromEntries([...spans].map(([k, v]) => [k, quantiles(v)]));
+    if (cfg?.timing && may("telemetry")) c.timing = safe(timingInfo, undefined);
     return c;
   }
   const state = () => (may("state") ? safe(() => o.getState?.() ?? null, null) : undefined);
@@ -177,11 +207,12 @@ export function init(o = {}) {
   };
 
   // ---- transport ----
+  let lastError = ""; // the server's reason when it refused a send (a limit, a failed check), shown in the dialog
   async function send(path, doc, beacon) {
     if (!web) { (window.__fieldreportLocal ||= []).push({ path, doc }); return true; }
     const body = JSON.stringify(doc);
     if (beacon) { try { if (navigator.sendBeacon?.(`${base}${path}`, new Blob([body], { type: "text/plain;charset=UTF-8" }))) return true; } catch { /* fetch below */ } }
-    try { const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: body.length < 60000 }); return r.ok ? await r.json().catch(() => ({ ok: true })) : false; } catch { return false; }
+    try { const r = await fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: body.length < 60000 }); if (r.ok) { lastError = ""; return await r.json().catch(() => ({ ok: true })); } lastError = r.status === 429 || r.status === 403 ? clip((await r.json().catch(() => ({})))?.error, 200) : ""; return false; } catch { lastError = ""; return false; }
   }
   function telDoc() { return { v: VERSION, sessionId, deviceId: deviceId(), build: build(), path: location.pathname, stages: rec.stages, visibleS: Math.round(rec.visibleS), errorCount: rec.errorCount, crashReports: rec.crashes, context: context() }; }
   async function flushTel(beacon) { await cfgP; if (bg("telemetry")) return send("/tel", telDoc(), beacon); return false; }
@@ -361,6 +392,7 @@ export function init(o = {}) {
 .fr-acts .fr-send{background:var(--fr-accent);border-color:var(--fr-accent);color:var(--fr-on-accent)}.fr-acts button:disabled{opacity:.5;cursor:default}
 .fr-msg{margin-top:8px;font-size:12px;color:var(--fr-sub);min-height:1em}.fr-sub{color:var(--fr-sub);font-size:12px}.fr-sub a{color:inherit}
 .fr-details{display:grid;gap:6px;margin-top:8px;font-size:13px;color:var(--fr-sub)}.fr-details label{display:flex;gap:6px;align-items:center;cursor:pointer}.fr-details input{width:16px;height:16px;accent-color:var(--fr-accent)}.fr-shot[hidden]{display:none}
+.fr-hp{position:absolute!important;left:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}.fr-ts{margin-top:8px}.fr-ts:empty{display:none}
 details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-what summary{cursor:pointer}
 .fr-th-h{margin:16px 0 4px;font:600 12px/1 var(--fr-font);color:var(--fr-sub)}.fr-th{border-top:1px solid var(--fr-line);padding:7px 0;font-size:13px}
 .fr-th summary{display:flex;gap:8px;align-items:center;cursor:pointer;list-style:none}.fr-th summary::-webkit-details-marker{display:none}
@@ -480,6 +512,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     const msg = el("div", "fr-msg"); msg.setAttribute("role", "status");
     const acts = el("div", "fr-acts"), cancel = el("button", "", "Cancel"), send = el("button", "fr-send", "Send"); cancel.type = send.type = "button"; acts.append(cancel, send);
     const th = el("div", "fr-threads");
+    const g = guardBox(dlg);
     dlg.append(msg, acts, th); back.appendChild(dlg);
     for (const ev of ["keydown", "keyup", "keypress", "pointerdown", "touchstart", "mousedown", "wheel"]) back.addEventListener(ev, (e) => e.stopPropagation(), { passive: ev !== "keydown" });
     const close = () => { back.remove(); dialog = null; document.removeEventListener("keydown", esc, true); };
@@ -503,22 +536,53 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
       const details = [...dlg.querySelectorAll("input[data-detail]")].filter((c) => c.checked).map((c) => c.dataset.detail);
       if (shotAlways) { const [s, p] = await Promise.all([shotP, snapP]); shot = s; snap = p; } // promised in "What's sent"
       if (cb.checked && (shot || snap) && ["on", "off"].includes(mode("screenshot"))) details.push("screenshot");
-      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "", details });
+      const ok = await report(text, { kind: cur, screenshot: cb.checked ? shot : null, snapshot: cb.checked && !shot ? snap : "", details, guard: g && (await g.fields()) });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(close, 900); }
-      else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
+      else { msg.textContent = lastError ? `Couldn't send: ${lastError}.` : "Couldn't send. Check your connection and try again."; send.disabled = false; g?.reset(); }
     });
     root.appendChild(back);
     renderThreads(th);
     setTimeout(() => ta.focus(), 0);
   }
 
+  // ---- abuse guard (config.guard): a hidden field bots fill, the time spent in the dialog, Turnstile when the site uses it ----
+  let tsP = null;
+  const loadTurnstile = () => (tsP ||= new Promise((res, rej) => {
+    if (window.turnstile) return res(window.turnstile);
+    const sc = document.createElement("script"); sc.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"; sc.async = true;
+    sc.onload = () => res(window.turnstile); sc.onerror = () => { tsP = null; rej(new Error("turnstile")); }; document.head.appendChild(sc);
+  }));
+  function guardBox(dlg) {
+    if (!cfg.guard) return null;
+    const t0 = performance.now();
+    const hp = el("input", "fr-hp"); hp.name = "website"; hp.tabIndex = -1; hp.autocomplete = "off"; hp.setAttribute("aria-hidden", "true");
+    dlg.appendChild(hp);
+    let token = "", wid = null;
+    const waiting = [];
+    if (cfg.guard.turnstile && web) {
+      const box = el("div", "fr-ts"); dlg.appendChild(box);
+      loadTurnstile().then((ts) => {
+        wid = ts.render(box, { sitekey: cfg.guard.turnstile, appearance: "interaction-only", size: "flexible", theme: root.dataset.theme === "dark" ? "dark" : "light",
+          callback: (t) => { token = t; waiting.splice(0).forEach((f) => f(t)); }, "expired-callback": () => { token = ""; } });
+      }).catch(() => {});
+    }
+    return {
+      async fields() {
+        const out = { hp: hp.value, fillMs: Math.round(performance.now() - t0) };
+        if (cfg.guard.turnstile) out.turnstile = token || (await new Promise((r) => { waiting.push(r); setTimeout(() => r(""), 10000); }));
+        return out;
+      },
+      reset() { token = ""; if (wid != null) safe(() => window.turnstile.reset(wid)); },
+    };
+  }
+
   /** Sends a report; resolves the server's answer ({ok, id}) or false. */
-  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "", details = [] } = {}) {
+  async function report(text, { kind = "bug", screenshot = null, rating, question, extra, edit, snapshot = "", details = [], guard = null } = {}) {
     await cfgP;
     details = (Array.isArray(details) ? details : []).filter((k) => may(k));
     const ctx = { ...context(), ...(extra || {}) };
     if (!rides("perf", details)) delete ctx.spans;
-    if (!rides("telemetry", details)) for (const k of ["load", "fps", "memory", "longTasks", "vitals"]) delete ctx[k];
+    if (!rides("telemetry", details)) for (const k of ["load", "fps", "memory", "longTasks", "vitals", "timing"]) delete ctx[k];
     const doc = { id: rid(), kind, text: clip(text, cfg.limits?.text || 4000), build: build(), sessionId, deviceId: rides("device", details) ? deviceId(true) : "", path: location.pathname, context: ctx };
     if (rides("state", details)) { doc.state = state(); doc.plugins = pluginContext(); }
     if (details.length) doc.details = details;
@@ -529,6 +593,7 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     if (screenshot && allow("screenshot")) doc.screenshot = screenshot;
     if (snapshot && allow("screenshot") && cfg.snapshot) doc.snapshot = snapshot;
     if (kind !== "crash") doc.threadKey = threads.newKey();
+    if (guard && typeof guard === "object") for (const k of ["hp", "fillMs", "turnstile"]) if (guard[k] !== undefined) doc[k] = guard[k];
     const r = await send("/report", doc, false);
     if (r && r.ok !== false && doc.threadKey && web && r.thread) threads.remember(r.id || doc.id, doc.threadKey, text, kind);
     return r && r.ok !== false ? r : false;
@@ -594,7 +659,9 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
     const acts = el("div", "fr-acts"), cancel = el("button", "", "Cancel"), send = el("button", "fr-send", cm ? "Send comment" : "Send edit"); cancel.type = send.type = "button"; acts.append(cancel, send);
     const what = el("details", "fr-what"); what.appendChild(el("summary", "", "What's sent"));
     what.appendChild(el("div", "", (cm ? "Your comment, the text you selected" : "The text before and after") + ", the paragraph it's in, the page and build" + (allow("visit") ? ", and the pages you opened in this tab" : "") + ". Nothing changes on the page until the owner accepts it."));
-    dlg.append(before, ta, ...(cm ? [] : [note]), what, msg, acts); back.appendChild(dlg);
+    dlg.append(before, ta, ...(cm ? [] : [note]), what);
+    const g = guardBox(dlg);
+    dlg.append(msg, acts); back.appendChild(dlg);
     for (const ev of ["keydown", "keyup", "keypress", "pointerdown", "touchstart", "mousedown", "wheel"]) back.addEventListener(ev, (e) => e.stopPropagation(), { passive: ev !== "keydown" });
     let done;
     const closed = new Promise((r) => { done = r; });
@@ -608,18 +675,18 @@ details.fr-what{margin-top:10px;font-size:12px;color:var(--fr-sub)}details.fr-wh
         const text = ta.value.trim();
         if (!text) { msg.textContent = "Please write a few words."; ta.focus(); return; }
         send.disabled = true; msg.textContent = "Sending…";
-        const ok = await report(text, { kind: "comment", edit: { before: info.text, after: info.text, context: info.context, heading: info.heading, anchor: info.anchor } });
+        const ok = await report(text, { kind: "comment", edit: { before: info.text, after: info.text, context: info.context, heading: info.heading, anchor: info.anchor }, guard: g && (await g.fields()) });
         if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(() => close(ok), 900); }
-        else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
+        else { msg.textContent = lastError ? `Couldn't send: ${lastError}.` : "Couldn't send. Check your connection and try again."; send.disabled = false; g?.reset(); }
         return;
       }
       const after = ta.value;
       if (after.trim() === info.text.trim()) { msg.textContent = "Change the text first."; ta.focus(); return; }
       send.disabled = true; msg.textContent = "Sending…";
       const text = note.value.trim() || clip(`“${info.text}” → “${after}”`, 300);
-      const ok = await report(text, { kind: "edit", edit: { before: info.text, after, context: info.context, heading: info.heading, anchor: info.anchor } });
+      const ok = await report(text, { kind: "edit", edit: { before: info.text, after, context: info.context, heading: info.heading, anchor: info.anchor }, guard: g && (await g.fields()) });
       if (ok) { msg.textContent = web ? "Sent. Thank you!" : "Saved locally (not on a server)."; setTimeout(() => close(ok), 900); }
-      else { msg.textContent = "Couldn't send. Check your connection and try again."; send.disabled = false; }
+      else { msg.textContent = lastError ? `Couldn't send: ${lastError}.` : "Couldn't send. Check your connection and try again."; send.disabled = false; }
     });
     root.appendChild(back);
     setTimeout(() => { ta.focus(); if (!cm) ta.select(); }, 0);

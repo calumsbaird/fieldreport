@@ -14,5 +14,8 @@ export default defineConfig({
   privacy: { siteName: "fieldreport", contact: "" },
   ui: { kinds: ["feedback"], icon: "bubble", title: "Send feedback", offerDetails: true },
   owner: { cookie: "fr_owner", domain: ".csbaird.com" },
+  // open to anyone: per-visitor limits, daily caps and bot checks; load timing rides on the performance box
+  guard: { enabled: true },
+  timing: { enabled: true },
   ops: { path: "" }, // the all-sites inbox is a separate ops Worker, kept with the sites that use it
 });

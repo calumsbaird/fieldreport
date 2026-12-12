@@ -68,6 +68,23 @@ function snapHtml(P, r) {
 <div class="wrap"><iframe src="${src}#fr-view" sandbox title="Page snapshot" loading="lazy" style="width:${w}px;max-width:100%;height:${h}px;border:1px solid var(--line);border-radius:8px;background:#fff"></iframe></div>`;
 }
 
+/** Load timing (config.timing) as tables: where the page load's time went, the server's own timings, the slowest files. */
+export function timingHtml(t) {
+  if (!t || typeof t !== "object") return "";
+  const n = t.nav || {};
+  const phases = [["Redirect", n.redirectMs], ["Service worker", n.workerMs], ["DNS", n.dnsMs], ["Connect", n.connectMs], ["TLS (in connect)", n.tlsMs], ["Server wait", n.waitMs],
+    ["Download", n.downloadMs], ["First byte at", n.ttfbMs], ["First paint at", n.fcpMs], ["DOM ready at", n.domMs], ["Largest paint at", n.lcpMs], ["Loaded at", n.loadMs]]
+    .filter(([, v]) => typeof v === "number" && v > 0);
+  const ms = (v) => (typeof v === "number" ? `${Math.round(v).toLocaleString("en")} ms` : "");
+  const rows = (xs) => xs.map((c) => `<tr>${c.map((x) => `<td>${x}</td>`).join("")}</tr>`).join("");
+  const server = (t.server || []).filter((x) => x.name);
+  const slow = t.resources?.slow || [];
+  return `<h2>Load timing</h2>${phases.length ? `<table>${rows(phases.map(([l, v]) => [esc(l), ms(v)]))}</table>` : ""}
+${typeof n.transferKB === "number" ? `<p class="sub">Page ${esc(n.transferKB)} kB over the network (${esc(n.htmlKB)} kB of HTML)${n.reload ? ", a reload" : ""}${n.backForward ? ", back or forward" : ""}.</p>` : ""}
+${server.length ? `<h3>Server timing</h3><table>${rows(server.map((x) => [esc(x.name), ms(x.ms), `<span class="sub">${esc(x.desc)}</span>`]))}</table>` : ""}
+${slow.length ? `<h3>Slowest files</h3><p class="sub">${esc(t.resources.n)} files, ${esc(t.resources.kb)} kB.</p><table><tr><th>File</th><th>Type</th><th>Took</th><th>Started</th><th>kB</th></tr>${rows(slow.map((x) => [`<code>${esc(x.path)}</code>`, esc(x.type), ms(x.ms), ms(x.start), x.cached ? "cached" : esc(x.kb)]))}</table>` : ""}`;
+}
+
 export async function opsRoute(request, env, b, cfg, sub, url, hooks = {}) {
   const P = cfg.ops.path === "/" ? "" : cfg.ops.path;
   const apps = await appList(b, cfg);
@@ -170,7 +187,7 @@ ${body || `<p class="sub">No reading data yet. It needs the reading category on 
 <pre>${esc(r.text)}</pre>${edit}${r.has_shot ? `<p><img src="${P}/r/${esc(r.id)}/shot" alt="screenshot"></p>` : ""}${snapHtml(P, r)}
 <h2>Thread</h2><table>${evs || `<tr><td class="sub">No events yet.</td></tr>`}</table>
 <form method="post" action="${P}/r/${esc(r.id)}/event"><select name="stage"><option value="">(message only)</option>${STAGES.map((s) => `<option>${s}</option>`).join("")}</select><input name="text" placeholder="Reply shown to the reporter"><button>Add</button></form>
-${visitHtml(visit)}${analytics ? `<h2>Site analytics</h2><pre>${esc(JSON.stringify(analytics, null, 2))}</pre>` : ""}
+${timingHtml(rest.context?.timing)}${visitHtml(visit)}${analytics ? `<h2>Site analytics</h2><pre>${esc(JSON.stringify(analytics, null, 2))}</pre>` : ""}
 <h2>Context</h2><pre>${esc(JSON.stringify(rest, null, 2))}</pre>`, cfg, apps);
   }
   return err(404, "not found");

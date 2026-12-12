@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 (2026-12-12)
+Nothing changes for an existing site until it sets one of these. Apply migration `0004_guard.sql` before turning the guard on.
+- **Load timing** (`timing.enabled`, telemetry category): the load's phases (redirect, DNS, connect, TLS, server wait, download, first paint, DOM, load), the page's `Server-Timing` entries and the slowest `timing.resources` files by path (no query strings). Shown as a table on each report's ops page.
+- **Abuse guard** (`guard.enabled`) for sites anyone can reach: per-visitor hourly limits per route (a salted, daily hash of the IP address, never stored past its hour), per-app daily caps on reports, crash reports and stored image MB (over it, reports keep their text), a hidden field and a minimum fill time that drop bot reports quietly, and optional Cloudflare Turnstile on reports people send (`guard.turnstile.siteKey` plus the `FR_TURNSTILE_SECRET` secret). The owner skips it when proven (`hooks.owner` or a cookie signed with `FR_OWNER_SECRET`); the cron expires the counters.
+- The dialog shows the server's reason when a send is refused (a limit, a failed check).
+
 ## 0.4.0 (2026-12-09)
 Nothing changes for an existing site until it sets one of these.
 - **One box**: with `ui.kinds: ["feedback"]` the dialog is one text box for anything (prompt "What's on your mind? A problem, an idea, anything.", or `ui.prompt`). Reports are stored raw; triage splits them into work items.

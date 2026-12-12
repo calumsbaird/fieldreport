@@ -103,6 +103,28 @@ export const DEFAULTS = {
   // page, section and day. Sections start at the headings matching `sections` inside the first `root` found.
   reading: { root: "main, article", sections: "h2, h3" },
   limits: { body: 64 * 1024, report: 1536 * 1024, screenshot: 1024 * 1024, text: 4000, threadEvents: 100 },
+  // Load timing (the telemetry category): the page load's phases (redirect, DNS, connect, TLS, server wait, download,
+  // DOM), first contentful paint, the server's Server-Timing entries, and the `resources` slowest files the page loaded
+  // (path only, never the query string). Sent with telemetry, so a report on a slow page says where the time went.
+  // Off by default.
+  timing: { enabled: false, resources: 8 },
+  // Abuse guard, for sites anyone can reach. Off by default. The owner skips it when proven (hooks.owner, or the owner
+  // cookie signed with the owner secret); an unsigned cookie can be copied, so it doesn't.
+  //   perHour: requests one visitor may make per route per hour. A visitor is the IP address hashed with the day and
+  //            env[saltEnv]; neither the address nor the hash outlives the hour it counts.
+  //   perDay:  what the whole app accepts per UTC day: reports people send, crash reports, and MB of screenshots and
+  //            page copies (over it, the report is kept without its images).
+  //   minFillMs: a report sent sooner than this after the dialog opened, or with the hidden field filled, is dropped
+  //            quietly (bots fill every field and don't wait).
+  //   turnstile: with a site key here and the secret in env[secretEnv], reports people send must pass Cloudflare Turnstile.
+  guard: {
+    enabled: false,
+    perHour: { report: 10, tel: 120, read: 240, thread: 30, myData: 10 },
+    perDay: { reports: 300, crashes: 500, storedMB: 200 },
+    minFillMs: 1500,
+    turnstile: { siteKey: "", secretEnv: "FR_TURNSTILE_SECRET" },
+    saltEnv: "FR_GUARD_SALT",
+  },
 };
 
 const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
@@ -134,6 +156,9 @@ export function defineConfig(c = {}) {
   if (!(apps === "self" || apps === "*" || (Array.isArray(apps) && apps.every((a) => APP_RE.test(a))))) throw new Error('fieldreport: ops.apps must be "self", "*" or a list of app names');
   if (cfg.ops.path && !/^\/([\w-]+(\/[\w-]+)*)?$/.test(cfg.ops.path)) throw new Error('fieldreport: ops.path must look like "/fr/ops" or "/"');
   if (!cfg.ui.kinds.length) cfg.ui.kinds = ["bug"];
+  const count = (v) => Number.isInteger(v) && v >= 0;
+  for (const [k, v] of Object.entries({ ...cfg.guard.perHour, ...cfg.guard.perDay, minFillMs: cfg.guard.minFillMs, "timing.resources": cfg.timing.resources }))
+    if (!count(v)) throw new Error(`fieldreport: ${k} must be a whole number, 0 or more (got ${JSON.stringify(v)})`);
   for (const k of DETAILS) if (cfg.collect[k] === "always") cfg.collect[k] = true;
   return Object.freeze(cfg);
 }
@@ -205,6 +230,8 @@ export function clientConfig(cfg, { country = "", consented = null, build = "" }
     limits: { text: cfg.limits.text, screenshot: cfg.limits.screenshot },
     edits: cfg.edits.enabled ? { selector: cfg.edits.selector, maxChars: cfg.edits.maxChars } : null,
     snapshot: cfg.snapshot.enabled ? { maxBytes: cfg.snapshot.maxBytes } : null,
+    timing: cfg.timing.enabled ? { resources: cfg.timing.resources } : null,
+    guard: cfg.guard.enabled ? { minFillMs: cfg.guard.minFillMs, turnstile: cfg.guard.turnstile.siteKey || "" } : null,
     reading: cfg.reading,
   };
 }
