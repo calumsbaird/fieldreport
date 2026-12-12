@@ -204,5 +204,51 @@ for (const [ename, engine] of Object.entries(engines)) {
   await browser.close();
 }
 s2.server.close();
+
+// Load timing and the abuse guard: a third server with both on.
+const s3 = await start({ port: 0, config: { timing: { enabled: true, resources: 5 }, guard: { enabled: true, minFillMs: 300 } } });
+const q3 = async (sql, ...a) => (await s3.env.FR_DB.prepare(sql).bind(...a).all()).results;
+for (const [ename, engine] of Object.entries(engines)) {
+  if (which !== "all" && which !== ename) continue;
+  const browser = await engine.launch();
+  const tag = `${ename}/guard`;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  const errors = []; page.on("pageerror", (e) => { if (!/example error/.test(e.message)) errors.push(e.message); });
+  await page.goto(s3.url + "/");
+  await page.waitForFunction(() => window.fr?.config?.timing);
+  await step(`${tag}: telemetry carries the load's phases and the files it loaded`, async () => {
+    await page.waitForLoadState("load");
+    await page.evaluate(() => window.fr.flush());
+    const s = await q3("SELECT doc FROM fr_sessions WHERE id = ?1", await page.evaluate(() => window.fr.sessionId));
+    const t = JSON.parse(s[0].doc).context.timing;
+    assert.ok(t && typeof t.nav.ttfbMs === "number" && t.nav.loadMs > 0, JSON.stringify(t?.nav));
+    assert.ok(t.resources.n >= 1 && t.resources.slow.length >= 1 && t.resources.slow.length <= 5, JSON.stringify(t.resources));
+    assert.ok(t.resources.slow.every((x) => !x.path.includes("?")));
+  });
+  await step(`${tag}: a person's report passes the guard; a filled hidden field is dropped quietly`, async () => {
+    await page.locator(".fr-btn").click();
+    await page.locator(".fr-dlg").waitFor();
+    const box = await page.locator(".fr-hp").boundingBox();
+    assert.ok(!box || box.x + box.width < 0, "the hidden field is off screen");
+    await page.locator(".fr-dlg textarea").fill(`guarded from ${tag}`);
+    await page.waitForTimeout(400);
+    await page.locator(".fr-send").click();
+    await page.locator(".fr-dlg").waitFor({ state: "detached" });
+    assert.equal((await q3("SELECT id FROM fr_reports WHERE text = ?1", `guarded from ${tag}`)).length, 1);
+    await page.locator(".fr-btn").click();
+    await page.locator(".fr-dlg").waitFor();
+    await page.evaluate(() => { document.querySelector(".fr-hp").value = "http://spam.example"; });
+    await page.locator(".fr-dlg textarea").fill(`bot from ${tag}`);
+    await page.waitForTimeout(400);
+    await page.locator(".fr-send").click();
+    await page.locator(".fr-dlg").waitFor({ state: "detached" });
+    assert.equal((await q3("SELECT id FROM fr_reports WHERE text = ?1", `bot from ${tag}`)).length, 0);
+  });
+  await step(`${tag}: no page errors`, async () => assert.deepEqual(errors, []));
+  await ctx.close();
+  await browser.close();
+}
+s3.server.close();
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

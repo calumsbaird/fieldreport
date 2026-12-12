@@ -30,7 +30,7 @@ ${off.length ? `<p>We never collect ${off.join(", ")}.</p>` : ""}
 <p>We never store your IP address or your browser's full user-agent string. Country comes from the network, not from your device.</p>
 <h2>How long we keep it</h2><ul><li>Reports: ${ret.reports} days</li><li>Visit records: ${ret.sessions} days</li><li>Screenshots: ${ret.screenshots} days</li><li>Request counts: ${ret.requests} days</li></ul>
 <p>Backups of the database can hold deleted data for up to 30 more days.</p>
-<h2>Who processes it</h2><p>The data is stored with Cloudflare (Workers, D1${cfg.collect.screenshot ? ", R2" : ""}), acting as our processor.</p>
+<h2>Who processes it</h2><p>The data is stored with Cloudflare (Workers, D1${cfg.collect.screenshot ? ", R2" : ""}), acting as our processor.${cfg.guard?.enabled ? ` To stop abuse, requests are counted per visitor for an hour using a one-way hash of the IP address that changes daily; the address itself is not stored.${cfg.guard.turnstile.siteKey ? " Sending a report runs Cloudflare Turnstile, a check that you are not a bot." : ""}` : ""}</p>
 <h2>Your choices</h2>
 <p>${ask ? "Where the law requires it, optional categories are off until you agree. " : ""}You can change your choice at any time.</p>
 <p><button type="button" id="fr-consent">Change my choice</button></p>

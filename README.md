@@ -77,6 +77,27 @@ every report. With `ui.offerDetails: true`, a detail that is off for a visitor o
 offered as an unticked box: ticking it consents for that one report, and nothing is collected in the background. The
 server applies the same rule (`reportAllow` in `src/config.js`) whatever the client sends.
 
+**Load timing.** `timing: { enabled: true, resources: 8 }` adds, to the telemetry a visit or report carries, where the
+page load's time went: redirect, DNS, connect, TLS, the server's wait, the download, first paint, DOM ready and load; the
+server's `Server-Timing` entries (so a Worker that times its own work shows it per report); and the slowest `resources`
+files the page loaded, by path, never with a query string. Rides on the `telemetry` category, so consent rules apply. The
+ops page shows it as a table on each report.
+
+**Open to anyone.** A site anyone can reach should turn on the guard (`guard.enabled: true`, migration
+`0004_guard.sql`). Defaults, all adjustable:
+
+| Check | Default |
+|---|---|
+| Requests one visitor may make per hour (`perHour`) | 10 reports, 120 telemetry, 240 reading, 30 thread replies, 10 my-data |
+| What the app takes per UTC day (`perDay`) | 300 reports, 500 crash reports, 200 MB of screenshots and page copies (past it, reports keep their text) |
+| Hidden field filled, or sent under `minFillMs` after opening the dialog | dropped quietly (1500 ms) |
+| Cloudflare Turnstile (`turnstile.siteKey`, secret in `FR_TURNSTILE_SECRET`) | off until both are set; then reports people send need a pass |
+
+A visitor is counted by a hash of the IP address with the day and `FR_GUARD_SALT` (set it), kept only until its hour ends;
+the cron deletes the counters. The owner's devices skip the guard only when proven (`hooks.owner`, or the owner cookie signed with `FR_OWNER_SECRET`): a bare `1` cookie can be copied. Over a limit the server answers 429 with
+`retry-after`, and the dialog says why. Bodies, text and screenshots are capped whether or not the guard is on (`limits`).
+With Turnstile on, the dialog loads Cloudflare's script when it opens; say so on your privacy page (`privacy.extraHtml`).
+
 Look: `ui: { position, theme: "auto"|"light"|"dark", icon: "beetle"|"bubble"|"<svg…>", label, kinds, prompt, offerDetails, shortcut, accent, button }`.
 Everything is styled through CSS variables on `.fr-root` (`--fr-bg`, `--fr-fg`, `--fr-accent`, `--fr-radius`, `--fr-font`, …),
 so a site can restyle it with a few lines of CSS. `button: false` hides the launcher; call `fr.open()` from your own UI.
